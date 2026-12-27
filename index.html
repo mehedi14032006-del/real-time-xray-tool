@@ -1101,7 +1101,6 @@ function drawAnatomicalSkull(c, pts) {
   c.lineJoin = 'round';
   c.lineCap = 'round';
 
-  // Cervical spine hints (C1-C3)
   c.save();
   const neckBaseX = chin.x + downX * faceH * 0.06;
   const neckBaseY = chin.y + downY * faceH * 0.06;
@@ -1132,7 +1131,6 @@ function drawAnatomicalSkull(c, pts) {
   }
   c.restore();
 
-  // Cranium dome
   const craniumCenterX = forehead.x + downX * (faceH * 0.18);
   const craniumCenterY = forehead.y + downY * (faceH * 0.18);
 
@@ -1200,7 +1198,6 @@ function drawAnatomicalSkull(c, pts) {
   c.stroke();
   c.restore();
 
-  // Cranial sutures & soft frontal sinuses
   c.save();
   c.shadowBlur = 5;
   c.shadowColor = '#c084fc';
@@ -1247,7 +1244,6 @@ function drawAnatomicalSkull(c, pts) {
   }
   c.restore();
 
-  // Brow arch
   c.save();
   c.strokeStyle = 'rgba(245, 243, 255, 0.8)';
   c.shadowColor = '#a855f7';
@@ -1260,7 +1256,6 @@ function drawAnatomicalSkull(c, pts) {
   c.stroke();
   c.restore();
 
-  // Eye sockets
   const drawOrbit = (pOuter, pInner, isLeftViewer) => {
     const cx = (pOuter.x + pInner.x) * 0.5;
     const cy = (pOuter.y + pInner.y) * 0.5 + downY * (faceH * 0.014);
@@ -1322,7 +1317,6 @@ function drawAnatomicalSkull(c, pts) {
   drawOrbit(eyeLOuter, eyeLInner, false);
   drawOrbit(eyeROuter, eyeRInner, true);
 
-  // Nasal cavity
   const nasalTop = { x: lerp(noseBridge.x, noseTip.x, 0.2), y: lerp(noseBridge.y, noseTip.y, 0.2) };
   const nasalBotL = { x: lerp(noseBase.x, pts[129].x, 0.64), y: lerp(noseBase.y, pts[129].y, 0.64) };
   const nasalBotR = { x: lerp(noseBase.x, pts[358].x, 0.64), y: lerp(noseBase.y, pts[358].y, 0.64) };
@@ -1386,7 +1380,6 @@ function drawAnatomicalSkull(c, pts) {
   }
   c.restore();
 
-  // Zygomatic arches
   c.save();
   c.shadowColor = '#a855f7';
   c.shadowBlur = 14;
@@ -1420,7 +1413,6 @@ function drawAnatomicalSkull(c, pts) {
   drawZygomatic(eyeROuter, cheekBoneR, cheekR, jawR);
   c.restore();
 
-  // Mandible
   c.save();
   const mandGrad = c.createLinearGradient(jawR.x, jawR.y, chin.x, chin.y);
   mandGrad.addColorStop(0, 'rgba(139, 92, 246, 0.24)');
@@ -1467,7 +1459,6 @@ function drawAnatomicalSkull(c, pts) {
   }
   c.restore();
 
-  // Teeth with roots
   const drawDentalArch = (pLeft, pMid, pRight, dirSign, count) => {
     const crownH = faceH * 0.046;
     const rootH = faceH * 0.042;
@@ -2579,33 +2570,109 @@ async function createLandmarkersWithFallback(vision) {
   }
 }
 
-async function startCamera() {
+function isLikelyInAppBrowser() {
+  const ua = navigator.userAgent || '';
+  return /FBAN|FBAV|Instagram|Line|WhatsApp|Snapchat|TikTok|WebView|; wv\)/i.test(ua);
+}
+
+async function getCameraStreamWithFallback() {
+  const tries = [
+    { video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+    { video: { facingMode: 'user' }, audio: false },
+    { video: true, audio: false }
+  ];
+  let lastErr;
+  for (const constraints of tries) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (err) {
+      lastErr = err;
+      if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError' || err.name === 'SecurityError')) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr || new Error('Camera unavailable');
+}
+
+async function checkCameraPermissionState() {
+  try {
+    if (!navigator.permissions || !navigator.permissions.query) return 'unknown';
+    const status = await navigator.permissions.query({ name: 'camera' });
+    return status.state || 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+async function startCamera(isUserGesture = false) {
   simMode = false;
   liveLabel.textContent = 'LIVE';
   modeToggleBtn.textContent = 'DEMO';
   modeToggleBtn.classList.remove('active');
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    overlaySpinner.style.display = 'none';
+    progressTrack.style.display = 'none';
+    overlay.classList.remove('hidden');
+    overlayTitle.textContent = 'OPEN IN CHROME / SAFARI';
+    overlayMsg.innerHTML = 'Your current browser view blocked camera access (common in in-app previews or non-HTTPS pages).<br><br>Tap the <strong>⋮ menu → Open in Chrome</strong> (or Safari), or tap <strong>Interactive Demo</strong> below.';
+    startBtn.style.display = 'none';
+    simFallbackBtn.style.display = 'inline-block';
+    return;
+  }
+
+  if (video.srcObject) {
+    try {
+      video.srcObject.getTracks().forEach(t => t.stop());
+    } catch {}
+    video.srcObject = null;
+  }
+
+  if (!isUserGesture) {
+    const perm = await checkCameraPermissionState();
+    if (perm === 'denied') {
+      overlaySpinner.style.display = 'none';
+      progressTrack.style.display = 'none';
+      overlay.classList.remove('hidden');
+      overlayTitle.textContent = 'CAMERA BLOCKED';
+      overlayMsg.innerHTML = isLikelyInAppBrowser()
+        ? 'This in-app browser blocked the camera. Tap <strong>⋮ → Open in Chrome</strong> to grant permission, or use <strong>Interactive Demo</strong>.'
+        : 'Camera permission is currently blocked for this site. Tap the <strong>lock / settings icon</strong> in the address bar → <strong>Permissions → Camera → Allow</strong>, then tap <strong>Start Camera</strong>.';
+      startBtn.textContent = 'Start Camera';
+      startBtn.style.display = 'inline-block';
+      simFallbackBtn.style.display = 'inline-block';
+      startBtn.onclick = () => startCamera(true);
+      return;
+    }
+    if (isLikelyInAppBrowser() || perm === 'prompt') {
+      overlaySpinner.style.display = 'none';
+      progressTrack.style.display = 'none';
+      overlay.classList.remove('hidden');
+      overlayTitle.textContent = 'READY TO SCAN';
+      overlayMsg.innerHTML = isLikelyInAppBrowser()
+        ? 'Tap <strong>Start Camera</strong> to request access. If no popup appears, tap <strong>⋮ → Open in Chrome</strong>.'
+        : 'Tap <strong>Start Camera</strong> to allow front webcam access and begin real-time X-ray scanning.';
+      startBtn.textContent = 'Start Camera';
+      startBtn.style.display = 'inline-block';
+      simFallbackBtn.style.display = 'inline-block';
+      startBtn.onclick = () => startCamera(true);
+      return;
+    }
+  }
 
   startBtn.style.display = 'none';
   simFallbackBtn.style.display = 'none';
   overlaySpinner.style.display = 'block';
   overlay.classList.remove('hidden');
   overlayTitle.textContent = 'ACTIVATING CAMERA';
-  overlayMsg.textContent = 'Requesting front webcam access for real-time X-ray scanning...';
-
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    overlaySpinner.style.display = 'none';
-    progressTrack.style.display = 'none';
-    overlayTitle.textContent = 'CAMERA UNAVAILABLE';
-    overlayMsg.textContent = 'Webcam access requires HTTPS or a standalone browser tab. Launch Interactive Demo to test right now.';
-    simFallbackBtn.style.display = 'inline-block';
-    return;
-  }
+  overlayMsg.textContent = 'Waiting for camera permission prompt...';
 
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
-      audio: false
-    });
+    const stream = await getCameraStreamWithFallback();
+    video.setAttribute('playsinline', '');
+    video.setAttribute('webkit-playsinline', '');
+    video.muted = true;
     video.srcObject = stream;
 
     try {
@@ -2613,14 +2680,19 @@ async function startCamera() {
     } catch {
       overlaySpinner.style.display = 'none';
       progressTrack.style.display = 'none';
-      overlayTitle.textContent = 'READY TO SCAN';
-      overlayMsg.textContent = 'Click Start Camera to activate your front webcam.';
+      overlayTitle.textContent = 'TAP TO START VIDEO';
+      overlayMsg.textContent = 'Camera granted! Tap Start Camera to begin the live feed.';
+      startBtn.textContent = 'Start Camera';
       startBtn.style.display = 'inline-block';
       simFallbackBtn.style.display = 'inline-block';
       startBtn.onclick = async () => {
-        await video.play();
-        cameraRunning = true;
-        overlay.classList.add('hidden');
+        try {
+          await video.play();
+          cameraRunning = true;
+          overlay.classList.add('hidden');
+        } catch {
+          startCamera(true);
+        }
       };
       return;
     }
@@ -2631,19 +2703,32 @@ async function startCamera() {
   } catch (err) {
     overlaySpinner.style.display = 'none';
     progressTrack.style.display = 'none';
-    overlayTitle.textContent = 'CAMERA ACCESS REQUIRED';
-    overlayMsg.textContent = err && err.name === 'NotAllowedError'
-      ? 'Camera permission was denied. Allow webcam access and click Start Camera, or explore in Interactive Demo.'
-      : 'Could not start the front webcam automatically. Click Start Camera to retry, or use Interactive Demo.';
+    const name = err && err.name ? err.name : 'CameraError';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+      overlayTitle.textContent = 'CAMERA PERMISSION DENIED';
+      overlayMsg.innerHTML = isLikelyInAppBrowser()
+        ? 'Your in-app browser blocked the camera prompt.<br><br>Tap <strong>⋮ menu → Open in Chrome</strong> (or Safari) to enable the camera.'
+        : 'Permission was denied or blocked. Tap the <strong>lock / tune icon</strong> next to the URL → <strong>Permissions → Camera → Allow</strong>, then tap <strong>Start Camera</strong>.';
+    } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+      overlayTitle.textContent = 'CAMERA IN USE';
+      overlayMsg.textContent = 'Another app or tab is using your camera right now. Close it and tap Start Camera.';
+    } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      overlayTitle.textContent = 'NO CAMERA FOUND';
+      overlayMsg.textContent = 'No webcam was detected on this device. You can explore the full tool in Interactive Demo.';
+    } else {
+      overlayTitle.textContent = 'CAMERA ERROR';
+      overlayMsg.textContent = `Could not start camera (${name}). Tap Start Camera to retry or use Interactive Demo.`;
+    }
+    startBtn.textContent = 'Retry Camera';
     startBtn.style.display = 'inline-block';
     simFallbackBtn.style.display = 'inline-block';
-    startBtn.onclick = () => startCamera();
+    startBtn.onclick = () => startCamera(true);
   }
 }
 
 simFallbackBtn.addEventListener('click', () => enableSimMode());
 modeToggleBtn.addEventListener('click', () => {
-  if (simMode) startCamera();
+  if (simMode) startCamera(true);
   else enableSimMode();
 });
 
@@ -2667,7 +2752,7 @@ async function init() {
     faceLandmarker = fl;
     handLandmarker = hl;
     progressFill.style.width = '86%';
-    await startCamera();
+    await startCamera(false);
   } catch {
     overlaySpinner.style.display = 'none';
     progressTrack.style.display = 'none';
