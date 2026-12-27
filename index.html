@@ -1,0 +1,2686 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Real-Time X-Ray Tool — Volumetric Fluoroscopy HUD</title>
+<style>
+  :root {
+    --bg: #030308;
+    --panel: rgba(8, 7, 20, 0.86);
+    --violet: #a855f7;
+    --violet-mid: #c084fc;
+    --violet-bright: #e9d5ff;
+    --violet-glow: rgba(168, 85, 247, 0.45);
+    --red: #ff3b5c;
+    --amber: #fbbf24;
+    --text: #f5f3ff;
+    --muted: rgba(216, 180, 254, 0.62);
+    --border: rgba(192, 132, 252, 0.28);
+    --mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, Monaco, Consolas, monospace;
+    --sans: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--mono);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #app {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 42%, #120926 0%, #05050d 62%, #020206 100%);
+  }
+
+  #webcam {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  #xrayCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    z-index: 1;
+    cursor: crosshair;
+  }
+
+  #fxCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    z-index: 20;
+    pointer-events: none;
+  }
+
+  .grid-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      linear-gradient(to right, rgba(192, 132, 252, 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(192, 132, 252, 0.045) 1px, transparent 1px),
+      linear-gradient(to right, rgba(192, 132, 252, 0.018) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(192, 132, 252, 0.018) 1px, transparent 1px);
+    background-size: 96px 96px, 96px 96px, 24px 24px, 24px 24px;
+    z-index: 2;
+  }
+
+  .scanlines {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: repeating-linear-gradient(
+      to bottom,
+      rgba(255, 255, 255, 0) 0px,
+      rgba(255, 255, 255, 0) 2px,
+      rgba(0, 0, 0, 0.14) 3px,
+      rgba(0, 0, 0, 0.14) 4px
+    );
+    z-index: 3;
+  }
+
+  .vignette {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(ellipse at center, transparent 50%, rgba(2, 2, 8, 0.82) 100%);
+    z-index: 4;
+  }
+
+  .bracket {
+    position: absolute;
+    width: 26px;
+    height: 26px;
+    pointer-events: none;
+    z-index: 6;
+    border-color: rgba(216, 180, 254, 0.62);
+    border-style: solid;
+    border-width: 0;
+    filter: drop-shadow(0 0 6px rgba(168, 85, 247, 0.55));
+  }
+  .bracket.tl { top: 58px; left: 28px; border-top-width: 2px; border-left-width: 2px; }
+  .bracket.tr { top: 58px; right: 28px; border-top-width: 2px; border-right-width: 2px; }
+  .bracket.bl { bottom: 52px; left: 28px; border-bottom-width: 2px; border-left-width: 2px; }
+  .bracket.br { bottom: 52px; right: 28px; border-bottom-width: 2px; border-right-width: 2px; }
+
+  .ruler {
+    position: absolute;
+    top: 96px;
+    bottom: 88px;
+    width: 26px;
+    pointer-events: none;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    opacity: 0.52;
+  }
+  .ruler.left { left: 8px; align-items: flex-start; }
+  .ruler.right { right: 8px; align-items: flex-end; }
+  .ruler-tick {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 8px;
+    color: var(--violet-bright);
+    letter-spacing: 0.04em;
+  }
+  .ruler-tick .bar {
+    height: 1px;
+    background: rgba(192, 132, 252, 0.65);
+  }
+  .ruler-tick.major .bar { width: 12px; background: rgba(245, 243, 255, 0.92); }
+  .ruler-tick.minor .bar { width: 5px; opacity: 0.5; }
+
+  .top-bar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 48px;
+    padding: 0 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: linear-gradient(to bottom, rgba(6, 5, 16, 0.94), rgba(6, 5, 16, 0.45));
+    border-bottom: 1px solid rgba(192, 132, 252, 0.22);
+    z-index: 12;
+    backdrop-filter: blur(10px);
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .brand-mark {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    border: 1px solid rgba(216, 180, 254, 0.55);
+    background: radial-gradient(circle, rgba(168, 85, 247, 0.35), rgba(10, 8, 24, 0.9));
+    display: grid;
+    place-items: center;
+    box-shadow: 0 0 12px rgba(168, 85, 247, 0.45);
+    flex-shrink: 0;
+  }
+
+  .brand-mark svg { width: 13px; height: 13px; stroke: #f5f3ff; fill: none; stroke-width: 2; }
+
+  .brand-title {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.22em;
+    color: #ffffff;
+    text-shadow: 0 0 14px rgba(168, 85, 247, 0.8);
+    white-space: nowrap;
+  }
+
+  .live-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(255, 59, 92, 0.15);
+    border: 1px solid rgba(255, 59, 92, 0.48);
+    color: #ffd5dc;
+    white-space: nowrap;
+  }
+
+  .live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--red);
+    box-shadow: 0 0 10px var(--red);
+    animation: pulseLive 1.2s ease-in-out infinite;
+  }
+
+  @keyframes pulseLive {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.78); }
+  }
+
+  #statusChip {
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(192, 132, 252, 0.35);
+    background: rgba(18, 12, 36, 0.72);
+    color: var(--violet-bright);
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  #statusChip.searching {
+    border-color: rgba(251, 191, 36, 0.48);
+    color: #fde68a;
+    background: rgba(45, 32, 8, 0.55);
+  }
+
+  .telemetry {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .telemetry-group {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 12px;
+    border-radius: 7px;
+    background: rgba(168, 85, 247, 0.08);
+    border: 1px solid rgba(192, 132, 252, 0.22);
+  }
+
+  .telemetry-item { display: flex; align-items: center; gap: 5px; }
+  .telemetry-item span.k {
+    color: rgba(192, 132, 252, 0.65);
+    font-size: 9.5px;
+    letter-spacing: 0.08em;
+  }
+  .telemetry-item span.v {
+    color: #ffffff;
+    font-weight: 600;
+    min-width: 42px;
+    text-align: right;
+  }
+
+  .hud-btn {
+    background: rgba(168, 85, 247, 0.14);
+    border: 1px solid rgba(192, 132, 252, 0.4);
+    color: #f5f3ff;
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    padding: 5px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    text-transform: uppercase;
+    transition: all 0.18s ease;
+    white-space: nowrap;
+  }
+  .hud-btn:hover { background: rgba(168, 85, 247, 0.34); border-color: #f5f3ff; }
+  .hud-btn.active { background: rgba(124, 58, 237, 0.68); border-color: #ffffff; box-shadow: 0 0 14px rgba(168, 85, 247, 0.5); }
+
+  #fpsCounter {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--violet-bright);
+    min-width: 54px;
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .bottom-bar {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 18px;
+    background: linear-gradient(to top, rgba(6, 5, 16, 0.94), rgba(6, 5, 16, 0.25));
+    border-top: 1px solid rgba(192, 132, 252, 0.2);
+    z-index: 12;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    color: rgba(233, 213, 255, 0.9);
+    text-align: center;
+    backdrop-filter: blur(8px);
+  }
+
+  #bonePanel {
+    position: absolute;
+    right: 36px;
+    top: 50%;
+    transform: translateY(-50%) translateX(28px) scale(0.96);
+    width: 304px;
+    max-width: calc(100vw - 44px);
+    background: var(--panel);
+    border: 1px solid rgba(216, 180, 254, 0.52);
+    border-radius: 16px;
+    box-shadow:
+      0 18px 48px rgba(0, 0, 0, 0.65),
+      0 0 36px rgba(168, 85, 247, 0.28),
+      inset 0 0 28px rgba(168, 85, 247, 0.08);
+    backdrop-filter: blur(16px);
+    z-index: 15;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.28s ease, transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+    overflow: hidden;
+  }
+
+  #bonePanel.visible {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(-50%) translateX(0) scale(1);
+  }
+
+  .panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 11px 14px;
+    border-bottom: 1px solid rgba(192, 132, 252, 0.22);
+    font-size: 10px;
+    letter-spacing: 0.14em;
+    color: var(--violet-bright);
+    text-transform: uppercase;
+  }
+
+  .panel-close {
+    background: rgba(168, 85, 247, 0.18);
+    border: 1px solid rgba(216, 180, 254, 0.45);
+    color: #fff;
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.18s;
+  }
+  .panel-close:hover { background: rgba(168, 85, 247, 0.44); }
+
+  .panel-stage {
+    position: relative;
+    height: 186px;
+    width: 100%;
+    background:
+      radial-gradient(circle at 50% 50%, rgba(168, 85, 247, 0.2), rgba(6, 5, 16, 0.94) 74%);
+    border-bottom: 1px solid rgba(192, 132, 252, 0.2);
+    cursor: grab;
+  }
+  .panel-stage:active { cursor: grabbing; }
+
+  .stage-ring {
+    position: absolute;
+    inset: 18px;
+    border-radius: 50%;
+    border: 1px dashed rgba(192, 132, 252, 0.18);
+    pointer-events: none;
+  }
+
+  .stage-rot {
+    position: absolute;
+    bottom: 8px;
+    right: 11px;
+    font-size: 9px;
+    color: rgba(216, 180, 254, 0.68);
+    letter-spacing: 0.1em;
+    pointer-events: none;
+  }
+
+  .stage-tag {
+    position: absolute;
+    top: 8px;
+    left: 11px;
+    font-size: 9px;
+    color: rgba(216, 180, 254, 0.62);
+    letter-spacing: 0.12em;
+    pointer-events: none;
+  }
+
+  .panel-body {
+    padding: 15px 16px 16px;
+    font-family: var(--sans);
+  }
+
+  .bone-name {
+    font-family: var(--mono);
+    font-size: 17px;
+    font-weight: 700;
+    color: #ffffff;
+    letter-spacing: 0.04em;
+    text-shadow: 0 0 14px rgba(168, 85, 247, 0.68);
+  }
+
+  .bone-type {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--violet-bright);
+    text-transform: uppercase;
+    letter-spacing: 0.13em;
+    margin-top: 3px;
+    margin-bottom: 10px;
+  }
+
+  .bone-desc {
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: rgba(245, 243, 255, 0.88);
+    margin-bottom: 12px;
+  }
+
+  .bone-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 10px;
+    border-top: 1px solid rgba(192, 132, 252, 0.2);
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+
+  .bone-size-label { color: var(--muted); font-size: 10px; letter-spacing: 0.08em; }
+  .bone-size-val { color: #ffffff; font-weight: 600; }
+
+  .panel-hint {
+    margin-top: 10px;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: rgba(216, 180, 254, 0.6);
+    text-align: center;
+    letter-spacing: 0.05em;
+  }
+
+  #overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 44%, rgba(22, 11, 48, 0.96), rgba(3, 3, 8, 0.98));
+    backdrop-filter: blur(14px);
+    transition: opacity 0.35s ease;
+  }
+  #overlay.hidden {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .overlay-card {
+    width: 410px;
+    max-width: calc(100vw - 36px);
+    padding: 30px 28px;
+    border-radius: 18px;
+    background: rgba(10, 8, 24, 0.92);
+    border: 1px solid rgba(192, 132, 252, 0.45);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65), 0 0 44px rgba(168, 85, 247, 0.24);
+    text-align: center;
+  }
+
+  .spinner {
+    width: 46px;
+    height: 46px;
+    margin: 0 auto 18px;
+    border-radius: 50%;
+    border: 2px solid rgba(168, 85, 247, 0.2);
+    border-top-color: #e9d5ff;
+    box-shadow: 0 0 18px rgba(168, 85, 247, 0.55);
+    animation: spin 0.85s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .overlay-title {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.22em;
+    color: #fff;
+    margin-bottom: 10px;
+  }
+
+  .overlay-msg {
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.52;
+    color: rgba(221, 214, 254, 0.84);
+    margin-bottom: 20px;
+  }
+
+  .progress-track {
+    width: 100%;
+    height: 4px;
+    border-radius: 99px;
+    background: rgba(168, 85, 247, 0.16);
+    overflow: hidden;
+    margin-bottom: 20px;
+  }
+
+  .progress-fill {
+    width: 18%;
+    height: 100%;
+    background: linear-gradient(90deg, #7c3aed, #f5f3ff);
+    box-shadow: 0 0 12px #a855f7;
+    transition: width 0.35s ease;
+  }
+
+  .overlay-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .primary-btn {
+    display: none;
+    padding: 11px 22px;
+    border-radius: 9px;
+    border: 1px solid rgba(233, 213, 255, 0.78);
+    background: linear-gradient(135deg, #7c3aed, #a855f7);
+    color: #fff;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    cursor: pointer;
+    box-shadow: 0 0 24px rgba(168, 85, 247, 0.55);
+    transition: transform 0.15s, box-shadow 0.15s;
+  }
+  .primary-btn:hover { transform: translateY(-1px); box-shadow: 0 0 32px rgba(216, 180, 254, 0.78); }
+
+  .secondary-btn {
+    display: none;
+    padding: 11px 18px;
+    border-radius: 9px;
+    border: 1px solid rgba(192, 132, 252, 0.42);
+    background: rgba(168, 85, 247, 0.12);
+    color: #e9d5ff;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .secondary-btn:hover { background: rgba(168, 85, 247, 0.28); border-color: #f5f3ff; }
+
+  @media (max-width: 820px) {
+    .telemetry-group { display: none; }
+    #bonePanel {
+      right: 12px;
+      left: 12px;
+      top: auto;
+      bottom: 48px;
+      width: auto;
+      transform: translateY(20px) scale(0.96);
+    }
+    #bonePanel.visible { transform: translateY(0) scale(1); }
+    .panel-stage { height: 136px; }
+    .bottom-bar { font-size: 9.5px; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <video id="webcam" playsinline muted autoplay></video>
+  <canvas id="xrayCanvas"></canvas>
+  <canvas id="fxCanvas"></canvas>
+
+  <div class="grid-overlay"></div>
+  <div class="scanlines"></div>
+  <div class="vignette"></div>
+
+  <div class="bracket tl"></div>
+  <div class="bracket tr"></div>
+  <div class="bracket bl"></div>
+  <div class="bracket br"></div>
+
+  <div class="ruler left" id="rulerLeft"></div>
+  <div class="ruler right" id="rulerRight"></div>
+
+  <header class="top-bar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+      </div>
+      <div class="brand-title">X-RAY TOOL</div>
+      <div class="live-badge"><span class="live-dot"></span><span id="liveLabel">LIVE</span></div>
+      <div id="statusChip" class="searching">Searching...</div>
+    </div>
+    <div class="telemetry">
+      <div class="telemetry-group">
+        <div class="telemetry-item"><span class="k">YAW</span><span class="v" id="yawVal">+0.0°</span></div>
+        <div class="telemetry-item"><span class="k">PITCH</span><span class="v" id="pitchVal">+0.0°</span></div>
+        <div class="telemetry-item"><span class="k">ROLL</span><span class="v" id="rollVal">+0.0°</span></div>
+      </div>
+      <button class="hud-btn" id="modeToggleBtn" type="button" title="Toggle Live Camera / Interactive Demo">DEMO</button>
+      <div id="fpsCounter">-- FPS</div>
+    </div>
+  </header>
+
+  <aside id="bonePanel" aria-live="polite">
+    <div class="panel-header">
+      <span>VOLUMETRIC ISOLATION</span>
+      <button class="panel-close" id="closePanelBtn" type="button">RETURN</button>
+    </div>
+    <div class="panel-stage" id="panelStage">
+      <div class="stage-ring"></div>
+      <div class="stage-tag">3D RADIOGRAPH</div>
+      <div class="stage-rot" id="stageRot">ROT 0°</div>
+    </div>
+    <div class="panel-body">
+      <div class="bone-name" id="boneName">Maxilla</div>
+      <div class="bone-type" id="boneType">Upper jaw</div>
+      <div class="bone-desc" id="boneDesc">Holds the upper teeth and forms much of the roof of the mouth. Contains the maxillary sinus.</div>
+      <div class="bone-meta">
+        <span class="bone-size-label">AVG DIMENSION</span>
+        <span class="bone-size-val" id="boneSize">About 7.4 cm long</span>
+      </div>
+      <div class="panel-hint">Open hand, pinch again, or drag to inspect</div>
+    </div>
+  </aside>
+
+  <footer class="bottom-bar">
+    Pinch a bone to pull it out &bull; Move both index fingers to move scan area
+  </footer>
+
+  <div id="overlay">
+    <div class="overlay-card">
+      <div class="spinner" id="overlaySpinner"></div>
+      <div class="overlay-title" id="overlayTitle">INITIALIZING X-RAY</div>
+      <div class="overlay-msg" id="overlayMsg">Loading MediaPipe Face &amp; Hand vision models...</div>
+      <div class="progress-track" id="progressTrack"><div class="progress-fill" id="progressFill"></div></div>
+      <div class="overlay-actions">
+        <button id="startBtn" class="primary-btn" type="button">Start Camera</button>
+        <button id="simFallbackBtn" class="secondary-btn" type="button">Interactive Demo</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+let FaceLandmarker = null;
+let HandLandmarker = null;
+let FilesetResolver = null;
+
+async function loadVisionBundle() {
+  const urls = [
+    'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs',
+    'https://unpkg.com/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs'
+  ];
+  let lastErr;
+  for (const url of urls) {
+    try {
+      const mod = await Promise.race([
+        import(url),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 12000))
+      ]);
+      if (mod && mod.FaceLandmarker && mod.HandLandmarker && mod.FilesetResolver) {
+        FaceLandmarker = mod.FaceLandmarker;
+        HandLandmarker = mod.HandLandmarker;
+        FilesetResolver = mod.FilesetResolver;
+        return;
+      }
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('Failed to load MediaPipe bundle');
+}
+
+const LERP_ALPHA = 0.35;
+const PINCH_HOLD_MS = 400;
+
+const BONE_DATA = {
+  frontal: {
+    id: 'frontal',
+    name: 'Frontal bone',
+    type: 'Forehead & upper orbit',
+    desc: 'Forms the forehead and the upper roof of the eye sockets. Shields the frontal lobes of the brain.',
+    size: 'About 13.5 cm wide'
+  },
+  parietal: {
+    id: 'parietal',
+    name: 'Parietal bone',
+    type: 'Cranial vault',
+    desc: 'Paired curved plates forming the upper sides and roof of the skull. Interlock along the sagittal suture.',
+    size: 'About 11.5 cm wide'
+  },
+  temporal: {
+    id: 'temporal',
+    name: 'Temporal bone',
+    type: 'Lower lateral skull',
+    desc: 'Houses the delicate structures of the middle and inner ear. Forms the jaw joint socket.',
+    size: 'About 8.5 cm wide'
+  },
+  zygomatic: {
+    id: 'zygomatic',
+    name: 'Zygomatic bone',
+    type: 'Cheekbone',
+    desc: 'Shapes the prominence of the cheek and lateral eye socket. Anchors the masseter chewing muscle.',
+    size: 'About 5.2 cm wide'
+  },
+  nasal: {
+    id: 'nasal',
+    name: 'Nasal bone',
+    type: 'Bridge of the nose',
+    desc: 'Small paired oblong bones forming the upper bony bridge of the nose. Support the nasal cartilage below.',
+    size: 'About 2.5 cm long'
+  },
+  maxilla: {
+    id: 'maxilla',
+    name: 'Maxilla',
+    type: 'Upper jaw',
+    desc: 'Holds the upper teeth and forms much of the roof of the mouth. Contains the maxillary sinus.',
+    size: 'About 7.4 cm long'
+  },
+  mandible: {
+    id: 'mandible',
+    name: 'Mandible',
+    type: 'Lower jaw',
+    desc: 'The largest, strongest, and only movable bone of the face. Houses the lower teeth for chewing and speech.',
+    size: 'About 11.8 cm wide'
+  },
+  distal_phalanx: {
+    id: 'distal_phalanx',
+    name: 'Distal phalanx',
+    type: 'Fingertip bone',
+    desc: 'Small tapered bone at the very tip of each finger. Supports the sensitive finger pad and nail bed.',
+    size: 'About 1.8 cm long'
+  },
+  middle_phalanx: {
+    id: 'middle_phalanx',
+    name: 'Middle phalanx',
+    type: 'Intermediate finger bone',
+    desc: 'Forms the central segment of the four fingers between the knuckles. Enables precise finger curling.',
+    size: 'About 2.6 cm long'
+  },
+  proximal_phalanx: {
+    id: 'proximal_phalanx',
+    name: 'Proximal phalanx',
+    type: 'Base finger bone',
+    desc: 'Connects the palm knuckles to the middle finger joints. Provides primary leverage for gripping.',
+    size: 'About 4.3 cm long'
+  },
+  metacarpal: {
+    id: 'metacarpal',
+    name: 'Metacarpal',
+    type: 'Palm bone',
+    desc: 'Five tubular bones forming the structural arch of the palm. Bridge the wrist carpals to the knuckles.',
+    size: 'About 6.5 cm long'
+  },
+  carpals: {
+    id: 'carpals',
+    name: 'Carpals',
+    type: 'Wrist bone cluster',
+    desc: 'Eight tightly packed small bones arranged in two flexible rows. Allow smooth multi-axis wrist motion.',
+    size: 'About 5.5 cm across'
+  }
+};
+
+const video = document.getElementById('webcam');
+const canvas = document.getElementById('xrayCanvas');
+const ctx = canvas.getContext('2d', { alpha: false });
+const fxCanvas = document.getElementById('fxCanvas');
+const fxCtx = fxCanvas.getContext('2d');
+const fpsEl = document.getElementById('fpsCounter');
+const statusChip = document.getElementById('statusChip');
+const liveLabel = document.getElementById('liveLabel');
+const yawEl = document.getElementById('yawVal');
+const pitchEl = document.getElementById('pitchVal');
+const rollEl = document.getElementById('rollVal');
+const overlay = document.getElementById('overlay');
+const overlaySpinner = document.getElementById('overlaySpinner');
+const overlayTitle = document.getElementById('overlayTitle');
+const overlayMsg = document.getElementById('overlayMsg');
+const progressFill = document.getElementById('progressFill');
+const progressTrack = document.getElementById('progressTrack');
+const startBtn = document.getElementById('startBtn');
+const simFallbackBtn = document.getElementById('simFallbackBtn');
+const modeToggleBtn = document.getElementById('modeToggleBtn');
+const bonePanel = document.getElementById('bonePanel');
+const panelStage = document.getElementById('panelStage');
+const stageRotEl = document.getElementById('stageRot');
+const closePanelBtn = document.getElementById('closePanelBtn');
+const boneNameEl = document.getElementById('boneName');
+const boneTypeEl = document.getElementById('boneType');
+const boneDescEl = document.getElementById('boneDesc');
+const boneSizeEl = document.getElementById('boneSize');
+
+function buildRulers() {
+  const left = document.getElementById('rulerLeft');
+  const right = document.getElementById('rulerRight');
+  left.innerHTML = '';
+  right.innerHTML = '';
+  for (let i = 0; i <= 25; i++) {
+    const major = i % 5 === 0;
+    const cm = Math.round(i * 2);
+    const tl = document.createElement('div');
+    tl.className = `ruler-tick ${major ? 'major' : 'minor'}`;
+    tl.innerHTML = `<span class="bar"></span>${major ? `<span>${cm}</span>` : ''}`;
+    left.appendChild(tl);
+
+    const tr = document.createElement('div');
+    tr.className = `ruler-tick ${major ? 'major' : 'minor'}`;
+    tr.innerHTML = `${major ? `<span>${cm}</span>` : ''}<span class="bar"></span>`;
+    right.appendChild(tr);
+  }
+}
+buildRulers();
+
+let faceLandmarker = null;
+let handLandmarker = null;
+let dpr = Math.min(window.devicePixelRatio || 1, 2);
+let cw = window.innerWidth;
+let ch = window.innerHeight;
+let cameraRunning = false;
+let simMode = false;
+let lastVideoTime = -1;
+let lastDetectTs = 0;
+let rafId = null;
+let hoveredLabelId = null;
+
+let smoothFace = null;
+let smoothHands = [null, null];
+let faceVisible = false;
+let handVisible = [false, false];
+let smoothAngles = { yaw: 0, pitch: 0, roll: 0 };
+
+const scanWin = { x: 0, y: 0, w: cw, h: ch, activeTwoHands: false };
+let activeLabels = [];
+let allAnchors = [];
+
+const pinchState = {
+  holding: false,
+  startTime: 0,
+  targetId: null,
+  x: 0,
+  y: 0,
+  progress: 0,
+  canTriggerReturnByPinch: false
+};
+
+const pulledBone = {
+  id: null,
+  phase: 'idle',
+  progress: 0,
+  startX: 0,
+  startY: 0,
+  openedAt: 0,
+  rotTime: 0,
+  viaPinch: false,
+  dragging: false,
+  lastDragX: 0
+};
+
+let fpsFrames = 0;
+let fpsLastTime = performance.now();
+
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cw = window.innerWidth;
+  ch = window.innerHeight;
+  canvas.width = Math.floor(cw * dpr);
+  canvas.height = Math.floor(ch * dpr);
+  fxCanvas.width = Math.floor(cw * dpr);
+  fxCanvas.height = Math.floor(ch * dpr);
+  if (!scanWin.activeTwoHands) {
+    scanWin.x = 0; scanWin.y = 0; scanWin.w = cw; scanWin.h = ch;
+  }
+}
+window.addEventListener('resize', resize);
+resize();
+
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+const dist2D = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+const easeInOutCubic = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+
+function getVideoTransform(vw, vh, viewW, viewH) {
+  const vRatio = vw / vh;
+  const cRatio = viewW / viewH;
+  let drawW, drawH, offsetX, offsetY;
+  if (cRatio > vRatio) {
+    drawW = viewW; drawH = viewW / vRatio;
+    offsetX = 0; offsetY = (viewH - drawH) / 2;
+  } else {
+    drawH = viewH; drawW = viewH * vRatio;
+    offsetX = (viewW - drawW) / 2; offsetY = 0;
+  }
+  return { drawW, drawH, offsetX, offsetY };
+}
+
+function lmToScreen(lm, vt) {
+  return {
+    x: vt.offsetX + (1 - lm.x) * vt.drawW,
+    y: vt.offsetY + lm.y * vt.drawH,
+    z: lm.z || 0
+  };
+}
+
+function smoothLandmarkArray(prev, next, alpha) {
+  if (!prev || prev.length !== next.length) {
+    return next.map(p => ({ x: p.x, y: p.y, z: p.z || 0 }));
+  }
+  for (let i = 0; i < next.length; i++) {
+    prev[i].x = lerp(prev[i].x, next[i].x, alpha);
+    prev[i].y = lerp(prev[i].y, next[i].y, alpha);
+    prev[i].z = lerp(prev[i].z, next[i].z || 0, alpha);
+  }
+  return prev;
+}
+
+function extractEulerDegrees(m) {
+  const r00 = m[0], r10 = m[4], r11 = m[5], r12 = m[6];
+  const r20 = m[8], r21 = m[9], r22 = m[10];
+  const sy = Math.hypot(r00, r10);
+  let pitch, yaw, roll;
+  if (sy > 1e-6) {
+    pitch = Math.atan2(r21, r22);
+    yaw = Math.atan2(-r20, sy);
+    roll = Math.atan2(r10, r00);
+  } else {
+    pitch = Math.atan2(-r12, r11);
+    yaw = Math.atan2(-r20, sy);
+    roll = 0;
+  }
+  const radToDeg = 180 / Math.PI;
+  return { yaw: -yaw * radToDeg, pitch: pitch * radToDeg, roll: -roll * radToDeg };
+}
+
+function fmtAngle(v) {
+  return `${v >= 0 ? '+' : ''}${v.toFixed(1)}°`;
+}
+
+function generateSimFrame(t) {
+  const yaw = Math.sin(t * 0.65) * 12;
+  const pitch = Math.cos(t * 0.45) * 5;
+  const roll = Math.sin(t * 0.4) * 4;
+  const cx = cw * 0.34 + Math.sin(t * 0.45) * 10;
+  const cy = ch * 0.46 + Math.cos(t * 0.55) * 6;
+  const s = Math.min(cw, ch) * 0.23;
+  const rollRad = (roll * Math.PI) / 180;
+  const cosR = Math.cos(rollRad);
+  const sinR = Math.sin(rollRad);
+  const yawShift = Math.sin((yaw * Math.PI) / 180) * s * 0.18;
+
+  const pt = (nx, ny) => {
+    const lx = nx * s + yawShift * (1 - Math.abs(nx) * 0.32);
+    const ly = ny * s;
+    return { x: cx + lx * cosR - ly * sinR, y: cy + lx * sinR + ly * cosR, z: 0 };
+  };
+
+  const face = new Array(478);
+  for (let i = 0; i < 478; i++) face[i] = pt(0, 0);
+  face[10] = pt(0, -0.66);
+  face[152] = pt(0, 0.88);
+  face[234] = pt(0.68, 0.02);
+  face[454] = pt(-0.68, 0.02);
+  face[1] = pt(0, 0.14);
+  face[2] = pt(0, 0.23);
+  face[168] = pt(0, -0.22);
+  face[33] = pt(0.46, -0.14);
+  face[133] = pt(0.16, -0.12);
+  face[362] = pt(-0.16, -0.12);
+  face[263] = pt(-0.46, -0.14);
+  face[116] = pt(0.50, 0.08);
+  face[345] = pt(-0.50, 0.08);
+  face[172] = pt(0.48, 0.56);
+  face[397] = pt(-0.48, 0.56);
+  face[61] = pt(0.28, 0.44);
+  face[291] = pt(-0.28, 0.44);
+  face[13] = pt(0, 0.40);
+  face[14] = pt(0, 0.47);
+  face[0] = pt(0, 0.36);
+  face[21] = pt(0.58, -0.44);
+  face[251] = pt(-0.58, -0.44);
+  face[127] = pt(0.66, -0.22);
+  face[356] = pt(-0.66, -0.22);
+  face[93] = pt(0.60, 0.22);
+  face[323] = pt(-0.60, 0.22);
+  face[212] = pt(0.40, 0.38);
+  face[432] = pt(-0.40, 0.38);
+  face[300] = pt(-0.52, -0.28);
+  face[296] = pt(-0.24, -0.34);
+  face[66] = pt(0.24, -0.34);
+  face[70] = pt(0.52, -0.28);
+  face[105] = pt(0.32, -0.32);
+  face[334] = pt(-0.32, -0.32);
+  face[129] = pt(0.20, 0.22);
+  face[358] = pt(-0.20, 0.22);
+  face[361] = pt(-0.58, 0.34);
+  face[132] = pt(0.58, 0.34);
+  face[378] = pt(-0.26, 0.78);
+  face[149] = pt(0.26, 0.78);
+
+  const hx = cx + s * 1.62;
+  const hy = cy + s * 0.44 + Math.sin(t * 0.95) * 8;
+  const hs = s * 0.76;
+  const hpt = (nx, ny) => ({ x: hx + nx * hs, y: hy + ny * hs, z: 0 });
+  const hand = [
+    hpt(0, 0.56),
+    hpt(-0.28, 0.36), hpt(-0.44, 0.14), hpt(-0.54, -0.06), hpt(-0.60, -0.24),
+    hpt(-0.22, -0.04), hpt(-0.27, -0.38), hpt(-0.30, -0.60), hpt(-0.31, -0.78),
+    hpt(-0.04, -0.09), hpt(-0.05, -0.46), hpt(-0.05, -0.70), hpt(-0.05, -0.90),
+    hpt(0.14, -0.05), hpt(0.16, -0.40), hpt(0.18, -0.62), hpt(0.19, -0.80),
+    hpt(0.30, 0.04), hpt(0.35, -0.24), hpt(0.39, -0.42), hpt(0.42, -0.58)
+  ];
+
+  return { face, hands: [hand, null], angles: { yaw, pitch, roll } };
+}
+
+function drawAnatomicalSkull(c, pts) {
+  const forehead = pts[10];
+  const chin = pts[152];
+  const cheekL = pts[234];
+  const cheekR = pts[454];
+  const noseTip = pts[1];
+  const noseBridge = pts[168];
+  const eyeLOuter = pts[33], eyeLInner = pts[133];
+  const eyeRInner = pts[362], eyeROuter = pts[263];
+  const cheekBoneL = pts[116], cheekBoneR = pts[345];
+  const jawL = pts[172], jawR = pts[397];
+  const lipL = pts[61], lipR = pts[291];
+  const upperLip = pts[13], lowerLip = pts[14];
+  const noseBase = pts[2];
+
+  const faceAxisX = chin.x - forehead.x;
+  const faceAxisY = chin.y - forehead.y;
+  const faceH = Math.hypot(faceAxisX, faceAxisY) || 1;
+  const downX = faceAxisX / faceH;
+  const downY = faceAxisY / faceH;
+  const upX = -downX;
+  const upY = -downY;
+
+  const sideAxisX = cheekL.x - cheekR.x;
+  const sideAxisY = cheekL.y - cheekR.y;
+  const faceW = Math.hypot(sideAxisX, sideAxisY) || 1;
+  const rightX = sideAxisX / faceW;
+  const rightY = sideAxisY / faceW;
+
+  const crownTop = {
+    x: forehead.x + upX * (faceH * 0.40),
+    y: forehead.y + upY * (faceH * 0.40)
+  };
+  const parietalL = {
+    x: lerp(forehead.x, pts[21].x, 0.88) + upX * (faceH * 0.20) + rightX * (faceW * 0.06),
+    y: lerp(forehead.y, pts[21].y, 0.88) + upY * (faceH * 0.20) + rightY * (faceW * 0.06)
+  };
+  const parietalR = {
+    x: lerp(forehead.x, pts[251].x, 0.88) + upX * (faceH * 0.20) - rightX * (faceW * 0.06),
+    y: lerp(forehead.y, pts[251].y, 0.88) + upY * (faceH * 0.20) - rightY * (faceW * 0.06)
+  };
+  const templeL = {
+    x: pts[127].x + rightX * (faceW * 0.02),
+    y: pts[127].y + rightY * (faceW * 0.02)
+  };
+  const templeR = {
+    x: pts[356].x - rightX * (faceW * 0.02),
+    y: pts[356].y - rightY * (faceW * 0.02)
+  };
+
+  c.save();
+  c.lineJoin = 'round';
+  c.lineCap = 'round';
+
+  // Cervical spine hints (C1-C3)
+  c.save();
+  const neckBaseX = chin.x + downX * faceH * 0.06;
+  const neckBaseY = chin.y + downY * faceH * 0.06;
+  for (let v = 0; v < 3; v++) {
+    const vy = neckBaseY + downY * (faceH * (0.04 + v * 0.11));
+    const vx = neckBaseX + downX * (faceH * (0.04 + v * 0.11));
+    const vw = faceW * (0.28 + v * 0.025);
+    const vh = faceH * 0.075;
+    const alpha = 0.28 - v * 0.075;
+
+    c.save();
+    c.translate(vx, vy);
+    c.rotate(Math.atan2(rightY, rightX));
+    c.beginPath();
+    c.roundRect(-vw / 2, -vh / 2, vw, vh, vh * 0.35);
+    c.fillStyle = `rgba(168, 85, 247, ${alpha * 0.65})`;
+    c.fill();
+    c.strokeStyle = `rgba(233, 213, 255, ${alpha})`;
+    c.lineWidth = 1.2;
+    c.stroke();
+
+    c.beginPath();
+    c.ellipse(-vw * 0.56, 0, vw * 0.12, vh * 0.26, 0, 0, Math.PI * 2);
+    c.ellipse(vw * 0.56, 0, vw * 0.12, vh * 0.26, 0, 0, Math.PI * 2);
+    c.strokeStyle = `rgba(216, 180, 254, ${alpha * 0.85})`;
+    c.stroke();
+    c.restore();
+  }
+  c.restore();
+
+  // Cranium dome
+  const craniumCenterX = forehead.x + downX * (faceH * 0.18);
+  const craniumCenterY = forehead.y + downY * (faceH * 0.18);
+
+  const traceCranium = (inset = 0) => {
+    const shrink = (p) => inset === 0 ? p : {
+      x: lerp(p.x, craniumCenterX, inset),
+      y: lerp(p.y, craniumCenterY, inset)
+    };
+    const cR = shrink(cheekR), tR = shrink(templeR), pR = shrink(parietalR);
+    const top = shrink(crownTop), pL = shrink(parietalL), tL = shrink(templeL), cL = shrink(cheekL);
+
+    c.beginPath();
+    c.moveTo(cR.x, cR.y);
+    c.quadraticCurveTo(tR.x, tR.y, pR.x, pR.y);
+    c.bezierCurveTo(
+      pR.x + upX * faceH * 0.16 * (1 - inset), pR.y + upY * faceH * 0.16 * (1 - inset),
+      top.x - rightX * faceW * 0.30 * (1 - inset), top.y - rightY * faceW * 0.30 * (1 - inset),
+      top.x, top.y
+    );
+    c.bezierCurveTo(
+      top.x + rightX * faceW * 0.30 * (1 - inset), top.y + rightY * faceW * 0.30 * (1 - inset),
+      pL.x + upX * faceH * 0.16 * (1 - inset), pL.y + upY * faceH * 0.16 * (1 - inset),
+      pL.x, pL.y
+    );
+    c.quadraticCurveTo(tL.x, tL.y, cL.x, cL.y);
+    if (inset === 0) {
+      c.quadraticCurveTo(pts[93].x, pts[93].y, pts[212].x, pts[212].y);
+      c.quadraticCurveTo(pts[0].x + downX * faceH * 0.05, pts[0].y + downY * faceH * 0.05, pts[432].x, pts[432].y);
+      c.quadraticCurveTo(pts[323].x, pts[323].y, cR.x, cR.y);
+    } else {
+      c.quadraticCurveTo(craniumCenterX, craniumCenterY + downY * faceH * 0.25, cR.x, cR.y);
+    }
+    c.closePath();
+  };
+
+  const gradCranium = c.createRadialGradient(
+    craniumCenterX, craniumCenterY, faceW * 0.06,
+    craniumCenterX, craniumCenterY, faceH * 0.78
+  );
+  gradCranium.addColorStop(0, 'rgba(124, 58, 237, 0.12)');
+  gradCranium.addColorStop(0.55, 'rgba(168, 85, 247, 0.22)');
+  gradCranium.addColorStop(0.86, 'rgba(216, 180, 254, 0.36)');
+  gradCranium.addColorStop(1, 'rgba(255, 255, 255, 0.56)');
+
+  traceCranium(0);
+  c.fillStyle = gradCranium;
+  c.fill();
+
+  c.shadowColor = '#a855f7';
+  c.shadowBlur = 22;
+  c.strokeStyle = 'rgba(216, 180, 254, 0.94)';
+  c.lineWidth = Math.max(2.6, faceW * 0.022);
+  c.stroke();
+
+  c.shadowBlur = 6;
+  c.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+  c.lineWidth = Math.max(1.1, faceW * 0.008);
+  c.stroke();
+
+  c.save();
+  traceCranium(0.085);
+  c.shadowBlur = 6;
+  c.strokeStyle = 'rgba(233, 213, 255, 0.38)';
+  c.lineWidth = 1.25;
+  c.stroke();
+  c.restore();
+
+  // Cranial sutures & soft frontal sinuses
+  c.save();
+  c.shadowBlur = 5;
+  c.shadowColor = '#c084fc';
+  c.strokeStyle = 'rgba(245, 243, 255, 0.36)';
+  c.lineWidth = 1.1;
+
+  const sutureStart = { x: lerp(templeR.x, parietalR.x, 0.65), y: lerp(templeR.y, parietalR.y, 0.65) };
+  const sutureMid = { x: lerp(forehead.x, crownTop.x, 0.54), y: lerp(forehead.y, crownTop.y, 0.54) };
+  const sutureEnd = { x: lerp(templeL.x, parietalL.x, 0.65), y: lerp(templeL.y, parietalL.y, 0.65) };
+
+  c.beginPath();
+  for (let i = 0; i <= 20; i++) {
+    const t = i / 20;
+    const inv = 1 - t;
+    const bx = inv * inv * sutureStart.x + 2 * inv * t * sutureMid.x + t * t * sutureEnd.x;
+    const by = inv * inv * sutureStart.y + 2 * inv * t * sutureMid.y + t * t * sutureEnd.y;
+    const jag = (i === 0 || i === 20) ? 0 : ((i % 2 === 0 ? 1 : -1) * faceH * 0.011);
+    if (i === 0) c.moveTo(bx + upX * jag, by + upY * jag);
+    else c.lineTo(bx + upX * jag, by + upY * jag);
+  }
+  c.stroke();
+
+  c.beginPath();
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8;
+    const bx = lerp(sutureMid.x, crownTop.x, t);
+    const by = lerp(sutureMid.y, crownTop.y, t);
+    const jag = (i === 0 || i === 8) ? 0 : ((i % 2 === 0 ? 1 : -1) * faceW * 0.009);
+    if (i === 0) c.moveTo(bx, by);
+    else c.lineTo(bx + rightX * jag, by + rightY * jag);
+  }
+  c.stroke();
+
+  for (const sgn of [-1, 1]) {
+    const fx = noseBridge.x + upX * faceH * 0.085 + rightX * sgn * faceW * 0.07;
+    const fy = noseBridge.y + upY * faceH * 0.085 + rightY * sgn * faceW * 0.07;
+    const sg = c.createRadialGradient(fx, fy, 1, fx, fy, faceW * 0.07);
+    sg.addColorStop(0, 'rgba(6, 2, 18, 0.48)');
+    sg.addColorStop(1, 'rgba(6, 2, 18, 0)');
+    c.fillStyle = sg;
+    c.beginPath();
+    c.arc(fx, fy, faceW * 0.07, 0, Math.PI * 2);
+    c.fill();
+  }
+  c.restore();
+
+  // Brow arch
+  c.save();
+  c.strokeStyle = 'rgba(245, 243, 255, 0.8)';
+  c.shadowColor = '#a855f7';
+  c.shadowBlur = 12;
+  c.lineWidth = Math.max(2.0, faceW * 0.016);
+  c.beginPath();
+  c.moveTo(pts[300].x, pts[300].y);
+  c.quadraticCurveTo(pts[296].x, pts[296].y, noseBridge.x, noseBridge.y - faceH * 0.018);
+  c.quadraticCurveTo(pts[66].x, pts[66].y, pts[70].x, pts[70].y);
+  c.stroke();
+  c.restore();
+
+  // Eye sockets
+  const drawOrbit = (pOuter, pInner, isLeftViewer) => {
+    const cx = (pOuter.x + pInner.x) * 0.5;
+    const cy = (pOuter.y + pInner.y) * 0.5 + downY * (faceH * 0.014);
+    const w = Math.hypot(pOuter.x - pInner.x, pOuter.y - pInner.y);
+    const rx = Math.max(9, w * 0.68);
+    const ry = Math.max(8, w * 0.53);
+    const angle = Math.atan2(pOuter.y - pInner.y, pOuter.x - pInner.x);
+
+    c.save();
+    c.translate(cx, cy);
+    c.rotate(angle);
+
+    c.beginPath();
+    c.ellipse(0, 0, rx * 1.12, ry * 1.14, 0, 0, Math.PI * 2);
+    c.strokeStyle = 'rgba(192, 132, 252, 0.32)';
+    c.lineWidth = 3.2;
+    c.stroke();
+
+    const orbGrad = c.createRadialGradient(0, -ry * 0.1, rx * 0.08, 0, 0, rx * 1.05);
+    orbGrad.addColorStop(0, 'rgba(2, 1, 8, 0.98)');
+    orbGrad.addColorStop(0.65, 'rgba(12, 5, 28, 0.92)');
+    orbGrad.addColorStop(1, 'rgba(139, 92, 246, 0.52)');
+
+    c.beginPath();
+    c.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    c.fillStyle = orbGrad;
+    c.fill();
+
+    const sgn = isLeftViewer ? -1 : 1;
+    c.beginPath();
+    c.moveTo(sgn * rx * 0.15, -ry * 0.05);
+    c.lineTo(sgn * rx * 0.58, -ry * 0.42);
+    c.strokeStyle = 'rgba(192, 132, 252, 0.32)';
+    c.lineWidth = 2.0;
+    c.stroke();
+
+    c.beginPath();
+    c.arc(-sgn * rx * 0.18, -ry * 0.08, rx * 0.16, 0, Math.PI * 2);
+    c.strokeStyle = 'rgba(216, 180, 254, 0.24)';
+    c.lineWidth = 1;
+    c.stroke();
+
+    c.beginPath();
+    c.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    c.shadowColor = '#a855f7';
+    c.shadowBlur = 16;
+    c.strokeStyle = 'rgba(216, 180, 254, 0.95)';
+    c.lineWidth = Math.max(2.2, faceW * 0.017);
+    c.stroke();
+
+    c.shadowBlur = 4;
+    c.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+    c.lineWidth = 1.05;
+    c.stroke();
+
+    c.restore();
+  };
+
+  drawOrbit(eyeLOuter, eyeLInner, false);
+  drawOrbit(eyeROuter, eyeRInner, true);
+
+  // Nasal cavity
+  const nasalTop = { x: lerp(noseBridge.x, noseTip.x, 0.2), y: lerp(noseBridge.y, noseTip.y, 0.2) };
+  const nasalBotL = { x: lerp(noseBase.x, pts[129].x, 0.64), y: lerp(noseBase.y, pts[129].y, 0.64) };
+  const nasalBotR = { x: lerp(noseBase.x, pts[358].x, 0.64), y: lerp(noseBase.y, pts[358].y, 0.64) };
+  const nasalMid = {
+    x: (nasalBotL.x + nasalBotR.x) * 0.5,
+    y: (nasalBotL.y + nasalBotR.y) * 0.5 + downY * faceH * 0.012
+  };
+
+  c.save();
+  c.beginPath();
+  c.moveTo(noseBridge.x - rightX * faceW * 0.04, noseBridge.y - downY * faceH * 0.02);
+  c.lineTo(noseBridge.x + rightX * faceW * 0.04, noseBridge.y - downY * faceH * 0.02);
+  c.lineTo(nasalTop.x + rightX * faceW * 0.05, nasalTop.y + downY * faceH * 0.02);
+  c.lineTo(nasalTop.x - rightX * faceW * 0.05, nasalTop.y + downY * faceH * 0.02);
+  c.closePath();
+  c.fillStyle = 'rgba(216, 180, 254, 0.35)';
+  c.fill();
+  c.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+  c.lineWidth = 1;
+  c.stroke();
+
+  c.beginPath();
+  c.moveTo(nasalTop.x, nasalTop.y);
+  c.quadraticCurveTo(
+    lerp(nasalTop.x, nasalBotL.x, 0.68) + rightX * faceW * 0.028,
+    lerp(nasalTop.y, nasalBotL.y, 0.68) + rightY * faceW * 0.028,
+    nasalBotL.x, nasalBotL.y
+  );
+  c.quadraticCurveTo(nasalMid.x + rightX * faceW * 0.02, nasalMid.y + downY * faceH * 0.02, nasalMid.x, nasalMid.y - downY * faceH * 0.018);
+  c.quadraticCurveTo(nasalMid.x - rightX * faceW * 0.02, nasalMid.y + downY * faceH * 0.02, nasalBotR.x, nasalBotR.y);
+  c.quadraticCurveTo(
+    lerp(nasalTop.x, nasalBotR.x, 0.68) - rightX * faceW * 0.028,
+    lerp(nasalTop.y, nasalBotR.y, 0.68) - rightY * faceW * 0.028,
+    nasalTop.x, nasalTop.y
+  );
+  c.closePath();
+  c.fillStyle = 'rgba(3, 2, 10, 0.94)';
+  c.fill();
+  c.shadowColor = '#a855f7';
+  c.shadowBlur = 12;
+  c.strokeStyle = 'rgba(233, 213, 255, 0.92)';
+  c.lineWidth = Math.max(1.7, faceW * 0.013);
+  c.stroke();
+
+  c.shadowBlur = 4;
+  c.beginPath();
+  c.moveTo(nasalTop.x, nasalTop.y + downY * faceH * 0.015);
+  c.lineTo(nasalMid.x, nasalMid.y - downY * faceH * 0.012);
+  c.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+  c.lineWidth = 1.25;
+  c.stroke();
+
+  for (const bPt of [nasalBotL, nasalBotR]) {
+    const cx = lerp(nasalMid.x, bPt.x, 0.55);
+    const cy = lerp(nasalTop.y, bPt.y, 0.68);
+    c.beginPath();
+    c.arc(cx, cy, faceW * 0.024, 0, Math.PI * 2);
+    c.strokeStyle = 'rgba(192, 132, 252, 0.42)';
+    c.lineWidth = 1;
+    c.stroke();
+  }
+  c.restore();
+
+  // Zygomatic arches
+  c.save();
+  c.shadowColor = '#a855f7';
+  c.shadowBlur = 14;
+
+  const drawZygomatic = (eyeOut, cheekBone, cheekEdge, jawCorner) => {
+    c.beginPath();
+    c.moveTo(eyeOut.x, eyeOut.y + downY * faceH * 0.028);
+    c.quadraticCurveTo(cheekBone.x, cheekBone.y - downY * faceH * 0.012, cheekEdge.x, cheekEdge.y);
+    c.strokeStyle = 'rgba(216, 180, 254, 0.94)';
+    c.lineWidth = Math.max(2.5, faceW * 0.02);
+    c.stroke();
+
+    c.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    c.lineWidth = 1.1;
+    c.stroke();
+
+    c.beginPath();
+    c.moveTo(cheekEdge.x, cheekEdge.y + downY * faceH * 0.024);
+    c.quadraticCurveTo(
+      lerp(cheekBone.x, jawCorner.x, 0.30),
+      lerp(cheekBone.y, jawCorner.y, 0.30),
+      lerp(cheekBone.x, noseBase.x, 0.45),
+      lerp(cheekBone.y, noseBase.y, 0.45) + downY * faceH * 0.045
+    );
+    c.strokeStyle = 'rgba(192, 132, 252, 0.72)';
+    c.lineWidth = Math.max(1.5, faceW * 0.011);
+    c.stroke();
+  };
+
+  drawZygomatic(eyeLOuter, cheekBoneL, cheekL, jawL);
+  drawZygomatic(eyeROuter, cheekBoneR, cheekR, jawR);
+  c.restore();
+
+  // Mandible
+  c.save();
+  const mandGrad = c.createLinearGradient(jawR.x, jawR.y, chin.x, chin.y);
+  mandGrad.addColorStop(0, 'rgba(139, 92, 246, 0.24)');
+  mandGrad.addColorStop(0.5, 'rgba(168, 85, 247, 0.36)');
+  mandGrad.addColorStop(1, 'rgba(216, 180, 254, 0.38)');
+
+  c.beginPath();
+  c.moveTo(cheekR.x, cheekR.y);
+  c.lineTo(pts[361].x, pts[361].y);
+  c.quadraticCurveTo(jawR.x, jawR.y, pts[378].x, pts[378].y);
+  c.quadraticCurveTo(chin.x - rightX * faceW * 0.09, chin.y + downY * faceH * 0.025, chin.x, chin.y);
+  c.quadraticCurveTo(chin.x + rightX * faceW * 0.09, chin.y + downY * faceH * 0.025, pts[149].x, pts[149].y);
+  c.quadraticCurveTo(jawL.x, jawL.y, pts[132].x, pts[132].y);
+  c.lineTo(cheekL.x, cheekL.y);
+  c.lineTo(lerp(cheekL.x, lipL.x, 0.44), lerp(cheekL.y, lipL.y, 0.44));
+  c.quadraticCurveTo(lipL.x, lipL.y, lowerLip.x, lowerLip.y + downY * faceH * 0.032);
+  c.quadraticCurveTo(lipR.x, lipR.y, lerp(cheekR.x, lipR.x, 0.44), lerp(cheekR.y, lipR.y, 0.44));
+  c.closePath();
+
+  c.fillStyle = mandGrad;
+  c.fill();
+
+  c.shadowColor = '#a855f7';
+  c.shadowBlur = 18;
+  c.strokeStyle = 'rgba(216, 180, 254, 0.94)';
+  c.lineWidth = Math.max(2.4, faceW * 0.019);
+  c.stroke();
+
+  c.shadowBlur = 5;
+  c.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+  c.lineWidth = 1.1;
+  c.stroke();
+
+  for (const sgn of [-1, 1]) {
+    const mfx = chin.x + upX * faceH * 0.1 + rightX * sgn * faceW * 0.14;
+    const mfy = chin.y + upY * faceH * 0.1 + rightY * sgn * faceW * 0.14;
+    c.beginPath();
+    c.arc(mfx, mfy, Math.max(2, faceW * 0.014), 0, Math.PI * 2);
+    c.fillStyle = 'rgba(5, 2, 14, 0.88)';
+    c.fill();
+    c.strokeStyle = 'rgba(233, 213, 255, 0.65)';
+    c.lineWidth = 0.9;
+    c.stroke();
+  }
+  c.restore();
+
+  // Teeth with roots
+  const drawDentalArch = (pLeft, pMid, pRight, dirSign, count) => {
+    const crownH = faceH * 0.046;
+    const rootH = faceH * 0.042;
+    c.save();
+    c.shadowColor = '#c084fc';
+    c.shadowBlur = 8;
+
+    const evalArch = (t) => {
+      const inv = 1 - t;
+      return {
+        x: inv * inv * pRight.x + 2 * inv * t * pMid.x + t * t * pLeft.x,
+        y: inv * inv * pRight.y + 2 * inv * t * pMid.y + t * t * pLeft.y
+      };
+    };
+
+    c.beginPath();
+    c.moveTo(pRight.x, pRight.y);
+    c.quadraticCurveTo(pMid.x, pMid.y, pLeft.x, pLeft.y);
+    c.strokeStyle = 'rgba(233, 213, 255, 0.78)';
+    c.lineWidth = 1.4;
+    c.stroke();
+
+    for (let i = 0; i < count; i++) {
+      const t0 = (i + 0.1) / count;
+      const t1 = (i + 0.9) / count;
+      const tm = (t0 + t1) * 0.5;
+      const a = evalArch(t0);
+      const b = evalArch(t1);
+      const m = evalArch(tm);
+      const centerWeight = 1 - Math.abs(tm - 0.5) * 0.62;
+      const chTooth = crownH * centerWeight * dirSign;
+      const rhTooth = rootH * centerWeight * -dirSign;
+
+      c.beginPath();
+      c.moveTo(a.x, a.y);
+      c.lineTo(m.x + downX * rhTooth, m.y + downY * rhTooth);
+      c.lineTo(b.x, b.y);
+      c.closePath();
+      c.fillStyle = 'rgba(216, 180, 254, 0.22)';
+      c.fill();
+
+      c.beginPath();
+      c.moveTo(a.x, a.y);
+      c.lineTo(b.x, b.y);
+      c.quadraticCurveTo(b.x + downX * chTooth, b.y + downY * chTooth, m.x + downX * chTooth * 1.06, m.y + downY * chTooth * 1.06);
+      c.quadraticCurveTo(a.x + downX * chTooth, a.y + downY * chTooth, a.x, a.y);
+      c.closePath();
+      c.fillStyle = 'rgba(245, 243, 255, 0.54)';
+      c.fill();
+      c.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      c.lineWidth = 0.95;
+      c.stroke();
+    }
+    c.restore();
+  };
+
+  const upperTeethMid = { x: lerp(noseBase.x, upperLip.x, 0.72), y: lerp(noseBase.y, upperLip.y, 0.72) };
+  const upperL = { x: lerp(lipL.x, upperTeethMid.x, 0.12), y: lerp(lipL.y, upperTeethMid.y, 0.25) - downY * faceH * 0.01 };
+  const upperR = { x: lerp(lipR.x, upperTeethMid.x, 0.12), y: lerp(lipR.y, upperTeethMid.y, 0.25) - downY * faceH * 0.01 };
+  drawDentalArch(upperL, upperTeethMid, upperR, 1, 10);
+
+  const lowerTeethMid = { x: lowerLip.x + downX * faceH * 0.032, y: lowerLip.y + downY * faceH * 0.032 };
+  const lowerL = { x: lerp(lipL.x, lowerTeethMid.x, 0.16), y: lerp(lipL.y, lowerTeethMid.y, 0.25) + downY * faceH * 0.025 };
+  const lowerR = { x: lerp(lipR.x, lowerTeethMid.x, 0.16), y: lerp(lipR.y, lowerTeethMid.y, 0.25) + downY * faceH * 0.025 };
+  drawDentalArch(lowerL, lowerTeethMid, lowerR, -1, 10);
+
+  c.restore();
+
+  return {
+    frontal: { x: forehead.x + upX * faceH * 0.12, y: forehead.y + upY * faceH * 0.12 },
+    parietal: { x: lerp(crownTop.x, parietalR.x, 0.52), y: lerp(crownTop.y, parietalR.y, 0.52) },
+    temporal: { x: templeL.x, y: templeL.y },
+    zygomatic: { x: cheekBoneL.x, y: cheekBoneL.y },
+    nasal: { x: noseBridge.x, y: noseBridge.y },
+    maxilla: { x: lerp(noseBase.x, upperLip.x, 0.52) - rightX * faceW * 0.12, y: lerp(noseBase.y, upperLip.y, 0.52) - rightY * faceW * 0.12 },
+    mandible: { x: lerp(jawR.x, chin.x, 0.46), y: lerp(jawR.y, chin.y, 0.46) },
+    center: { x: (forehead.x + chin.x) * 0.5, y: (forehead.y + chin.y) * 0.5 },
+    scale: faceW
+  };
+}
+
+function drawCorticalBone(c, p1, p2, thickness, brightTip = false) {
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const fullLen = Math.hypot(dx, dy);
+  if (fullLen < 3) return;
+
+  const gap = Math.min(fullLen * 0.08, 2.8);
+  const ux = dx / fullLen, uy = dy / fullLen;
+  const sx = p1.x + ux * gap, sy = p1.y + uy * gap;
+  const len = Math.max(2, fullLen - gap * (brightTip ? 1.0 : 2.0));
+  const angle = Math.atan2(dy, dx);
+
+  const rStart = thickness * 0.64;
+  const rMid = thickness * 0.34;
+  const rEnd = thickness * (brightTip ? 0.52 : 0.60);
+
+  c.save();
+  c.translate(sx, sy);
+  c.rotate(angle);
+
+  c.beginPath();
+  c.moveTo(0, -rStart);
+  c.bezierCurveTo(len * 0.24, -rMid, len * 0.76, -rMid, len, -rEnd);
+  if (brightTip) {
+    c.bezierCurveTo(len + rEnd * 1.1, -rEnd * 1.15, len + rEnd * 1.1, rEnd * 1.15, len, rEnd);
+  } else {
+    c.arc(len, 0, rEnd, -Math.PI / 2, Math.PI / 2);
+  }
+  c.bezierCurveTo(len * 0.76, rMid, len * 0.24, rMid, 0, rStart);
+  c.arc(0, 0, rStart, Math.PI / 2, -Math.PI / 2);
+  c.closePath();
+
+  const grad = c.createLinearGradient(0, 0, len, 0);
+  if (brightTip) {
+    grad.addColorStop(0, 'rgba(192, 132, 252, 0.55)');
+    grad.addColorStop(0.6, 'rgba(233, 213, 255, 0.78)');
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0.96)');
+  } else {
+    grad.addColorStop(0, 'rgba(168, 85, 247, 0.44)');
+    grad.addColorStop(0.5, 'rgba(139, 92, 246, 0.28)');
+    grad.addColorStop(1, 'rgba(192, 132, 252, 0.48)');
+  }
+
+  c.shadowColor = brightTip ? '#f0abfc' : '#a855f7';
+  c.shadowBlur = brightTip ? 22 : 12;
+  c.fillStyle = grad;
+  c.fill();
+
+  c.strokeStyle = brightTip ? 'rgba(255, 255, 255, 0.98)' : 'rgba(233, 213, 255, 0.92)';
+  c.lineWidth = brightTip ? 1.65 : 1.35;
+  c.stroke();
+
+  if (!brightTip && len > 12) {
+    c.shadowBlur = 0;
+    c.beginPath();
+    c.moveTo(len * 0.2, 0);
+    c.lineTo(len * 0.8, 0);
+    c.strokeStyle = 'rgba(14, 6, 34, 0.55)';
+    c.lineWidth = Math.max(1.2, rMid * 0.85);
+    c.stroke();
+  }
+
+  c.shadowBlur = brightTip ? 10 : 4;
+  c.beginPath();
+  c.moveTo(len * 0.14, -rMid * 0.45);
+  c.lineTo(len * 0.86, -rMid * 0.45);
+  c.strokeStyle = brightTip ? 'rgba(255, 255, 255, 0.95)' : 'rgba(255, 255, 255, 0.65)';
+  c.lineWidth = 0.85;
+  c.stroke();
+
+  c.restore();
+}
+
+function drawHandSkeleton(c, pts) {
+  const wrist = pts[0];
+  const palmCenter = {
+    x: (pts[0].x + pts[5].x + pts[9].x + pts[13].x + pts[17].x) / 5,
+    y: (pts[0].y + pts[5].y + pts[9].y + pts[13].y + pts[17].y) / 5
+  };
+  const handScale = dist2D(pts[0], pts[9]) || 60;
+  const baseThick = clamp(handScale * 0.088, 4.4, 14.5);
+
+  const dirX = (pts[9].x - wrist.x) / handScale;
+  const dirY = (pts[9].y - wrist.y) / handScale;
+  const perpX = -dirY;
+  const perpY = dirX;
+
+  c.save();
+  const radiusTop = { x: wrist.x - dirX * handScale * 0.06 - perpX * handScale * 0.13, y: wrist.y - dirY * handScale * 0.06 - perpY * handScale * 0.13 };
+  const radiusBot = { x: radiusTop.x - dirX * handScale * 0.42, y: radiusTop.y - dirY * handScale * 0.42 };
+  const ulnaTop = { x: wrist.x - dirX * handScale * 0.06 + perpX * handScale * 0.14, y: wrist.y - dirY * handScale * 0.06 + perpY * handScale * 0.14 };
+  const ulnaBot = { x: ulnaTop.x - dirX * handScale * 0.42, y: ulnaTop.y - dirY * handScale * 0.42 };
+
+  c.globalAlpha = 0.42;
+  drawCorticalBone(c, radiusTop, radiusBot, baseThick * 1.45, false);
+  drawCorticalBone(c, ulnaTop, ulnaBot, baseThick * 1.12, false);
+  c.restore();
+
+  const carpalOffsets = [
+    { f: 0.01, s: -0.18, rx: 0.075, ry: 0.056 },
+    { f: 0.00, s: -0.05, rx: 0.078, ry: 0.062 },
+    { f: 0.01, s: 0.08, rx: 0.074, ry: 0.058 },
+    { f: 0.04, s: 0.19, rx: 0.056, ry: 0.048 },
+    { f: 0.14, s: -0.19, rx: 0.070, ry: 0.058 },
+    { f: 0.13, s: -0.06, rx: 0.072, ry: 0.064 },
+    { f: 0.13, s: 0.06, rx: 0.082, ry: 0.070 },
+    { f: 0.14, s: 0.18, rx: 0.070, ry: 0.060 }
+  ];
+
+  c.save();
+  c.globalCompositeOperation = 'lighter';
+  c.shadowColor = '#a855f7';
+  c.shadowBlur = 12;
+  const wristAngle = Math.atan2(perpY, perpX);
+  for (const cp of carpalOffsets) {
+    const cx = wrist.x + dirX * (cp.f * handScale) + perpX * (cp.s * handScale);
+    const cy = wrist.y + dirY * (cp.f * handScale) + perpY * (cp.s * handScale);
+    c.beginPath();
+    c.ellipse(cx, cy, Math.max(3, cp.rx * handScale), Math.max(2.5, cp.ry * handScale), wristAngle, 0, Math.PI * 2);
+    c.fillStyle = 'rgba(168, 85, 247, 0.34)';
+    c.fill();
+    c.strokeStyle = 'rgba(233, 213, 255, 0.86)';
+    c.lineWidth = 1.1;
+    c.stroke();
+  }
+  c.restore();
+
+  const carpalAnchor = (knuckle) => ({
+    x: lerp(wrist.x, knuckle.x, 0.24),
+    y: lerp(wrist.y, knuckle.y, 0.24)
+  });
+
+  for (const [a, b] of [
+    [carpalAnchor(pts[1]), pts[2]],
+    [carpalAnchor(pts[5]), pts[5]],
+    [carpalAnchor(pts[9]), pts[9]],
+    [carpalAnchor(pts[13]), pts[13]],
+    [carpalAnchor(pts[17]), pts[17]]
+  ]) drawCorticalBone(c, a, b, baseThick * 1.14, false);
+  drawCorticalBone(c, carpalAnchor(pts[1]), pts[1], baseThick * 0.92, false);
+
+  for (const [a, b] of [[pts[2], pts[3]], [pts[5], pts[6]], [pts[9], pts[10]], [pts[13], pts[14]], [pts[17], pts[18]]]) {
+    drawCorticalBone(c, a, b, baseThick * 0.88, false);
+  }
+  for (const [a, b] of [[pts[6], pts[7]], [pts[10], pts[11]], [pts[14], pts[15]], [pts[18], pts[19]]]) {
+    drawCorticalBone(c, a, b, baseThick * 0.70, false);
+  }
+  for (const [a, b] of [[pts[3], pts[4]], [pts[7], pts[8]], [pts[11], pts[12]], [pts[15], pts[16]], [pts[19], pts[20]]]) {
+    drawCorticalBone(c, a, b, baseThick * 0.56, true);
+  }
+
+  const tipIndices = new Set([4, 8, 12, 16, 20]);
+  c.save();
+  for (let i = 1; i < 21; i++) {
+    const p = pts[i];
+    const isTip = tipIndices.has(i);
+    const isKnuckle = (i === 2 || i === 5 || i === 9 || i === 13 || i === 17);
+    const r = isTip ? baseThick * 0.42 : isKnuckle ? baseThick * 0.52 : baseThick * 0.38;
+
+    c.shadowColor = isTip ? '#ffffff' : '#c084fc';
+    c.shadowBlur = isTip ? 20 : 10;
+    c.beginPath();
+    c.arc(p.x, p.y, r, 0, Math.PI * 2);
+    c.fillStyle = isTip ? 'rgba(255, 255, 255, 0.92)' : 'rgba(216, 180, 254, 0.42)';
+    c.fill();
+    c.strokeStyle = isTip ? '#ffffff' : 'rgba(245, 243, 255, 0.82)';
+    c.lineWidth = 1;
+    c.stroke();
+  }
+  c.restore();
+
+  return {
+    distal_phalanx: { x: lerp(pts[11].x, pts[12].x, 0.65), y: lerp(pts[11].y, pts[12].y, 0.65) },
+    middle_phalanx: { x: lerp(pts[10].x, pts[11].x, 0.5), y: lerp(pts[10].y, pts[11].y, 0.5) },
+    proximal_phalanx: { x: lerp(pts[9].x, pts[10].x, 0.5), y: lerp(pts[9].y, pts[10].y, 0.5) },
+    metacarpal: { x: lerp(pts[0].x, pts[9].x, 0.58), y: lerp(pts[0].y, pts[9].y, 0.58) },
+    carpals: { x: lerp(wrist.x, palmCenter.x, 0.22), y: lerp(wrist.y, palmCenter.y, 0.22) },
+    center: palmCenter,
+    scale: handScale
+  };
+}
+
+function layoutAndDrawLabels(c, items, refCenterX, refSpan) {
+  if (!items.length) return [];
+
+  c.save();
+  c.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+  const padX = 10;
+  const pillH = 23;
+  const minGap = 8;
+
+  const leftItems = [];
+  const rightItems = [];
+
+  for (const it of items) {
+    const tw = c.measureText(it.text).width;
+    const bw = tw + padX * 2;
+    const side = it.side || (it.ax < refCenterX ? 'left' : 'right');
+    const obj = { id: it.id, text: it.text, ax: it.ax, ay: it.ay, bw, bh: pillH, side, by: it.ay - pillH / 2 };
+    if (side === 'left') leftItems.push(obj);
+    else rightItems.push(obj);
+  }
+
+  const resolveColumn = (col, isLeft) => {
+    col.sort((a, b) => a.ay - b.ay);
+    for (let i = 1; i < col.length; i++) {
+      const prev = col[i - 1];
+      if (col[i].by < prev.by + prev.bh + minGap) col[i].by = prev.by + prev.bh + minGap;
+    }
+    const maxY = ch - 58 - pillH;
+    const minY = 60;
+    if (col.length && col[col.length - 1].by > maxY) {
+      const shift = col[col.length - 1].by - maxY;
+      for (let i = col.length - 1; i >= 0; i--) {
+        col[i].by -= shift;
+        if (i > 0 && col[i - 1].by + col[i - 1].bh + minGap > col[i].by) {
+          col[i - 1].by = col[i].by - col[i - 1].bh - minGap;
+        }
+      }
+    }
+    for (let i = 0; i < col.length; i++) {
+      if (col[i].by < minY) col[i].by = minY;
+      if (i > 0 && col[i].by < col[i - 1].by + col[i - 1].bh + minGap) {
+        col[i].by = col[i - 1].by + col[i - 1].bh + minGap;
+      }
+      const panelOpen = bonePanel.classList.contains('visible') && cw > 820;
+      const rightLimit = panelOpen ? Math.max(220, cw - 362) : (cw - 36);
+      const offset = clamp(refSpan * 0.72, 66, 148);
+      if (isLeft) col[i].bx = clamp(refCenterX - offset - col[i].bw, 36, rightLimit - col[i].bw);
+      else col[i].bx = clamp(refCenterX + offset, 36, rightLimit - col[i].bw);
+    }
+  };
+
+  resolveColumn(leftItems, true);
+  resolveColumn(rightItems, false);
+
+  const placed = [...leftItems, ...rightItems];
+  for (const lb of placed) {
+    const isSelected = pulledBone.id === lb.id && pulledBone.phase !== 'idle';
+    const isCharging = pinchState.holding && pinchState.targetId === lb.id;
+    const isHovered = hoveredLabelId === lb.id;
+    const active = isSelected || isCharging || isHovered;
+
+    const attachX = lb.side === 'left' ? lb.bx + lb.bw : lb.bx;
+    const attachY = lb.by + lb.bh / 2;
+    const elbowX = lb.side === 'left' ? attachX + 16 : attachX - 16;
+
+    c.beginPath();
+    c.moveTo(lb.ax, lb.ay);
+    c.lineTo(elbowX, attachY);
+    c.lineTo(attachX, attachY);
+    c.strokeStyle = active ? 'rgba(255, 255, 255, 0.96)' : 'rgba(216, 180, 254, 0.72)';
+    c.lineWidth = active ? 1.65 : 1.1;
+    c.shadowColor = '#a855f7';
+    c.shadowBlur = active ? 12 : 7;
+    c.stroke();
+
+    c.beginPath();
+    c.arc(lb.ax, lb.ay, active ? 4.2 : 3.0, 0, Math.PI * 2);
+    c.fillStyle = '#ffffff';
+    c.fill();
+    c.beginPath();
+    c.arc(lb.ax, lb.ay, active ? 8.5 : 6.0, 0, Math.PI * 2);
+    c.strokeStyle = 'rgba(216, 180, 254, 0.75)';
+    c.lineWidth = 1;
+    c.stroke();
+
+    const r = lb.bh / 2;
+    c.beginPath();
+    c.roundRect(lb.bx, lb.by, lb.bw, lb.bh, r);
+    c.fillStyle = isSelected
+      ? 'rgba(124, 58, 237, 0.85)'
+      : isCharging || isHovered
+        ? 'rgba(168, 85, 247, 0.5)'
+        : 'rgba(8, 6, 20, 0.86)';
+    c.fill();
+    c.strokeStyle = active ? '#ffffff' : 'rgba(192, 132, 252, 0.65)';
+    c.lineWidth = active ? 1.5 : 1;
+    c.stroke();
+
+    c.shadowBlur = 0;
+    c.fillStyle = '#f5f3ff';
+    c.textBaseline = 'middle';
+    c.textAlign = 'left';
+    c.fillText(lb.text, lb.bx + padX, lb.by + lb.bh / 2 + 0.5);
+  }
+
+  c.restore();
+  return placed;
+}
+
+function traceBoneShape(c, boneId) {
+  switch (boneId) {
+    case 'frontal': {
+      c.beginPath();
+      c.moveTo(-48, 12);
+      c.bezierCurveTo(-52, -36, -24, -52, 0, -52);
+      c.bezierCurveTo(24, -52, 52, -36, 48, 12);
+      c.quadraticCurveTo(28, 2, 10, 14);
+      c.lineTo(0, 24);
+      c.lineTo(-10, 14);
+      c.quadraticCurveTo(-28, 2, -48, 12);
+      c.closePath();
+      c.fill(); c.stroke();
+      c.beginPath();
+      c.moveTo(-40, 4);
+      c.quadraticCurveTo(-20, -6, 0, 4);
+      c.quadraticCurveTo(20, -6, 40, 4);
+      c.stroke();
+      break;
+    }
+    case 'parietal': {
+      c.beginPath();
+      c.moveTo(-46, 26);
+      c.bezierCurveTo(-52, -26, -16, -50, 32, -44);
+      c.bezierCurveTo(54, -22, 52, 24, 34, 38);
+      c.bezierCurveTo(4, 46, -28, 42, -46, 26);
+      c.closePath();
+      c.fill(); c.stroke();
+      c.beginPath();
+      for (let i = -38; i <= 26; i += 8) c.lineTo(i, -42 + (i % 16 === 0 ? -4 : 4));
+      c.stroke();
+      break;
+    }
+    case 'temporal': {
+      c.beginPath();
+      c.moveTo(-48, -6);
+      c.bezierCurveTo(-40, -44, 14, -46, 36, -14);
+      c.lineTo(54, -8);
+      c.lineTo(52, 2);
+      c.lineTo(24, 6);
+      c.bezierCurveTo(20, 26, 6, 44, -10, 42);
+      c.bezierCurveTo(-24, 40, -32, 22, -48, -6);
+      c.closePath();
+      c.fill(); c.stroke();
+      c.beginPath();
+      c.arc(2, 12, 9, 0, Math.PI * 2);
+      c.fillStyle = 'rgba(5, 3, 14, 0.88)';
+      c.fill(); c.stroke();
+      break;
+    }
+    case 'zygomatic': {
+      c.beginPath();
+      c.moveTo(-14, -44);
+      c.quadraticCurveTo(4, -16, 48, 0);
+      c.lineTo(44, 14);
+      c.quadraticCurveTo(6, 12, -10, 38);
+      c.lineTo(-42, 22);
+      c.quadraticCurveTo(-24, -4, -26, -40);
+      c.closePath();
+      c.fill(); c.stroke();
+      c.beginPath();
+      c.arc(-8, 6, 4, 0, Math.PI * 2);
+      c.stroke();
+      break;
+    }
+    case 'nasal': {
+      for (const side of [-1, 1]) {
+        c.beginPath();
+        c.moveTo(side * 2, -44);
+        c.lineTo(side * 16, -40);
+        c.lineTo(side * 28, 36);
+        c.quadraticCurveTo(side * 14, 44, side * 2, 34);
+        c.closePath();
+        c.fill(); c.stroke();
+      }
+      break;
+    }
+    case 'maxilla': {
+      c.beginPath();
+      c.moveTo(-46, -24);
+      c.lineTo(-22, -42);
+      c.lineTo(-10, -10);
+      c.lineTo(0, -18);
+      c.lineTo(10, -10);
+      c.lineTo(22, -42);
+      c.lineTo(46, -24);
+      c.quadraticCurveTo(50, 12, 38, 28);
+      c.quadraticCurveTo(0, 38, -38, 28);
+      c.quadraticCurveTo(-50, 12, -46, -24);
+      c.closePath();
+      c.fill(); c.stroke();
+      for (let i = -3; i <= 3; i++) {
+        c.beginPath();
+        c.roundRect(i * 10.5 - 4.2, 24, 8.4, 15, 2.5);
+        c.fill(); c.stroke();
+      }
+      break;
+    }
+    case 'mandible': {
+      c.beginPath();
+      c.moveTo(-54, -36);
+      c.lineTo(-40, -36);
+      c.quadraticCurveTo(-34, -18, -28, -28);
+      c.lineTo(-22, -32);
+      c.lineTo(-26, 6);
+      c.quadraticCurveTo(0, 18, 26, 6);
+      c.lineTo(22, -32);
+      c.lineTo(28, -28);
+      c.quadraticCurveTo(34, -18, 40, -36);
+      c.lineTo(54, -36);
+      c.lineTo(48, 16);
+      c.quadraticCurveTo(28, 42, 0, 44);
+      c.quadraticCurveTo(-28, 42, -48, 16);
+      c.closePath();
+      c.fill(); c.stroke();
+      for (let i = -2; i <= 2; i++) {
+        c.beginPath();
+        c.roundRect(i * 10 - 4, 2, 8, 12, 2);
+        c.fill(); c.stroke();
+      }
+      break;
+    }
+    case 'carpals': {
+      const pebbles = [
+        [-32, -16, 14, 11], [-6, -20, 15, 12], [20, -16, 14, 11], [38, -4, 10, 9],
+        [-28, 12, 13, 11], [-2, 14, 16, 13], [24, 14, 14, 12], [-44, 4, 9, 8]
+      ];
+      for (const [px, py, rx, ry] of pebbles) {
+        c.beginPath();
+        c.ellipse(px, py, rx, ry, 0.15, 0, Math.PI * 2);
+        c.fill(); c.stroke();
+      }
+      break;
+    }
+    default: {
+      const len = boneId === 'metacarpal' ? 94 : boneId === 'proximal_phalanx' ? 84 : boneId === 'middle_phalanx' ? 72 : 60;
+      const half = len / 2;
+      const wTop = boneId === 'distal_phalanx' ? 14 : 18;
+      const wMid = boneId === 'metacarpal' ? 11 : 9;
+      const wBot = boneId === 'metacarpal' ? 22 : 19;
+
+      c.beginPath();
+      c.moveTo(-wTop, -half + 10);
+      c.bezierCurveTo(-wTop, -half - 8, wTop, -half - 8, wTop, -half + 10);
+      c.bezierCurveTo(wMid, -half * 0.25, wMid, half * 0.25, wBot, half - 10);
+      c.bezierCurveTo(wBot, half + 8, -wBot, half + 8, -wBot, half - 10);
+      c.bezierCurveTo(-wMid, half * 0.25, -wMid, -half * 0.25, -wTop, -half + 10);
+      c.closePath();
+      c.fill(); c.stroke();
+
+      c.beginPath();
+      c.moveTo(0, -half + 16);
+      c.lineTo(0, half - 16);
+      c.stroke();
+      break;
+    }
+  }
+}
+
+function drawStylizedBone(c, boneId, cx, cy, scale, rotTime) {
+  const cosT = Math.cos(rotTime);
+  const sinT = Math.sin(rotTime);
+  const sx = Math.abs(cosT) < 0.09 ? (cosT >= 0 ? 0.09 : -0.09) : cosT;
+
+  c.save();
+  c.translate(cx, cy);
+
+  const halo = c.createRadialGradient(0, 0, 8 * scale, 0, 0, 78 * scale);
+  halo.addColorStop(0, 'rgba(168, 85, 247, 0.38)');
+  halo.addColorStop(0.6, 'rgba(124, 58, 237, 0.14)');
+  halo.addColorStop(1, 'rgba(168, 85, 247, 0)');
+  c.fillStyle = halo;
+  c.beginPath();
+  c.arc(0, 0, 78 * scale, 0, Math.PI * 2);
+  c.fill();
+
+  const slices = 7;
+  for (let i = 0; i < slices; i++) {
+    const t = i / (slices - 1);
+    const zOffset = (t - 0.5) * 16 * scale;
+    const isFront = i === slices - 1;
+
+    c.save();
+    c.translate(sinT * zOffset, (1 - t) * 2.5 * scale);
+    c.scale(sx * scale, scale);
+    c.lineJoin = 'round';
+    c.lineCap = 'round';
+
+    c.shadowColor = isFront ? '#e9d5ff' : 'rgba(124, 58, 237, 0.55)';
+    c.shadowBlur = isFront ? 20 : 8;
+    c.fillStyle = isFront
+      ? 'rgba(216, 180, 254, 0.34)'
+      : `rgba(139, 92, 246, ${(0.08 + t * 0.12).toFixed(3)})`;
+    c.strokeStyle = isFront
+      ? 'rgba(255, 255, 255, 0.96)'
+      : `rgba(192, 132, 252, ${(0.18 + t * 0.32).toFixed(3)})`;
+    c.lineWidth = isFront ? 2.1 : 1.4;
+
+    traceBoneShape(c, boneId);
+    c.restore();
+  }
+
+  c.restore();
+}
+
+function getPanelStageCenter() {
+  const rect = panelStage.getBoundingClientRect();
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+}
+
+function triggerPullOut(boneId, fromX, fromY, viaPinch = false) {
+  const data = BONE_DATA[boneId];
+  if (!data) return;
+
+  pulledBone.id = boneId;
+  pulledBone.phase = 'flying_out';
+  pulledBone.progress = 0;
+  pulledBone.startX = fromX;
+  pulledBone.startY = fromY;
+  pulledBone.openedAt = performance.now();
+  pulledBone.rotTime = 0.25;
+  pulledBone.viaPinch = viaPinch;
+
+  boneNameEl.textContent = data.name;
+  boneTypeEl.textContent = data.type;
+  boneDescEl.textContent = data.desc;
+  boneSizeEl.textContent = data.size;
+  bonePanel.classList.add('visible');
+}
+
+function triggerReturnBone() {
+  if (pulledBone.phase === 'idle' || pulledBone.phase === 'flying_in') return;
+  pulledBone.phase = 'flying_in';
+  pulledBone.progress = 0;
+  bonePanel.classList.remove('visible');
+}
+
+closePanelBtn.addEventListener('click', () => triggerReturnBone());
+
+panelStage.addEventListener('pointerdown', (e) => {
+  pulledBone.dragging = true;
+  pulledBone.lastDragX = e.clientX;
+  panelStage.setPointerCapture(e.pointerId);
+});
+panelStage.addEventListener('pointermove', (e) => {
+  if (!pulledBone.dragging) return;
+  const dx = e.clientX - pulledBone.lastDragX;
+  pulledBone.lastDragX = e.clientX;
+  pulledBone.rotTime += dx * 0.02;
+});
+panelStage.addEventListener('pointerup', () => { pulledBone.dragging = false; });
+panelStage.addEventListener('pointercancel', () => { pulledBone.dragging = false; });
+
+canvas.addEventListener('click', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+
+  for (const lb of activeLabels) {
+    if (mx >= lb.bx - 5 && mx <= lb.bx + lb.bw + 5 && my >= lb.by - 5 && my <= lb.by + lb.bh + 5) {
+      if (pulledBone.id === lb.id && (pulledBone.phase === 'docked' || pulledBone.phase === 'flying_out')) {
+        triggerReturnBone();
+      } else {
+        triggerPullOut(lb.id, lb.ax, lb.ay, false);
+      }
+      return;
+    }
+  }
+});
+
+canvas.addEventListener('mousemove', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  hoveredLabelId = null;
+  for (const lb of activeLabels) {
+    if (mx >= lb.bx - 5 && mx <= lb.bx + lb.bw + 5 && my >= lb.by - 5 && my <= lb.by + lb.bh + 5) {
+      hoveredLabelId = lb.id;
+      break;
+    }
+  }
+  canvas.style.cursor = hoveredLabelId ? 'pointer' : 'crosshair';
+});
+
+function findNearestBoneTarget(px, py) {
+  let best = null;
+  let bestDist = 78;
+  for (const a of allAnchors) {
+    const d = Math.hypot(px - a.x, py - a.y);
+    if (d < bestDist) { bestDist = d; best = { id: a.id, x: a.x, y: a.y }; }
+  }
+  for (const lb of activeLabels) {
+    const d = Math.hypot(px - (lb.bx + lb.bw * 0.5), py - (lb.by + lb.bh * 0.5));
+    if (d < bestDist) { bestDist = d; best = { id: lb.id, x: lb.ax, y: lb.ay }; }
+  }
+  return best;
+}
+
+function processPinchGestures(handScreenSets, now) {
+  let activePinch = null;
+  let openHandDetected = false;
+
+  for (const pts of handScreenSets) {
+    if (!pts) continue;
+    const handScale = dist2D(pts[0], pts[9]) || 60;
+    const pinchRatio = dist2D(pts[4], pts[8]) / handScale;
+
+    if (pinchRatio < 0.30) {
+      activePinch = { x: (pts[4].x + pts[8].x) * 0.5, y: (pts[4].y + pts[8].y) * 0.5 };
+    }
+    const avgExt = [8, 12, 16, 20].reduce((acc, i) => acc + dist2D(pts[0], pts[i]) / handScale, 0) / 4;
+    if (pinchRatio > 0.72 && avgExt > 1.72) openHandDetected = true;
+  }
+
+  if (pulledBone.phase === 'docked') {
+    const elapsed = now - pulledBone.openedAt;
+    if (!activePinch) pinchState.canTriggerReturnByPinch = true;
+
+    if (elapsed > 1100 && pulledBone.viaPinch && openHandDetected) {
+      triggerReturnBone();
+      pinchState.holding = false;
+      pinchState.progress = 0;
+      return;
+    }
+    if (elapsed > 600 && activePinch && pinchState.canTriggerReturnByPinch) {
+      const nearest = findNearestBoneTarget(activePinch.x, activePinch.y);
+      if (!nearest || nearest.id === pulledBone.id) {
+        triggerReturnBone();
+        pinchState.canTriggerReturnByPinch = false;
+        pinchState.holding = false;
+        pinchState.progress = 0;
+        return;
+      }
+    }
+  }
+
+  if (activePinch) {
+    pinchState.x = activePinch.x;
+    pinchState.y = activePinch.y;
+    const nearest = findNearestBoneTarget(activePinch.x, activePinch.y);
+
+    if (nearest) {
+      if (!pinchState.holding || pinchState.targetId !== nearest.id) {
+        pinchState.holding = true;
+        pinchState.targetId = nearest.id;
+        pinchState.startTime = now;
+        pinchState.progress = 0;
+      } else {
+        pinchState.progress = clamp((now - pinchState.startTime) / PINCH_HOLD_MS, 0, 1);
+        if (pinchState.progress >= 1) {
+          if (pulledBone.id !== nearest.id || pulledBone.phase === 'idle') {
+            triggerPullOut(nearest.id, nearest.x, nearest.y, true);
+          }
+          pinchState.holding = false;
+          pinchState.progress = 0;
+          pinchState.canTriggerReturnByPinch = false;
+        }
+      }
+    } else {
+      pinchState.holding = false;
+      pinchState.targetId = null;
+      pinchState.progress = 0;
+    }
+  } else {
+    pinchState.holding = false;
+    pinchState.targetId = null;
+    pinchState.progress = 0;
+  }
+}
+
+function updateAndDrawScanWindowBorder(c, handScreenSets, now) {
+  const bothVisible = !!(handScreenSets[0] && handScreenSets[1]);
+  scanWin.activeTwoHands = bothVisible;
+
+  let tx = 0, ty = 0, tw = cw, th = ch;
+  if (bothVisible) {
+    const i1 = handScreenSets[0][8];
+    const i2 = handScreenSets[1][8];
+    const pad = 20;
+    tx = clamp(Math.min(i1.x, i2.x) - pad, 16, cw - 96);
+    ty = clamp(Math.min(i1.y, i2.y) - pad, 54, ch - 96);
+    tw = clamp(Math.abs(i2.x - i1.x) + pad * 2, 84, cw - tx - 16);
+    th = clamp(Math.abs(i2.y - i1.y) + pad * 2, 84, ch - ty - 48);
+  }
+
+  const speed = bothVisible ? 0.32 : 0.14;
+  scanWin.x = lerp(scanWin.x, tx, speed);
+  scanWin.y = lerp(scanWin.y, ty, speed);
+  scanWin.w = lerp(scanWin.w, tw, speed);
+  scanWin.h = lerp(scanWin.h, th, speed);
+
+  const isFull = Math.abs(scanWin.w - cw) < 6 && Math.abs(scanWin.h - ch) < 6;
+  if (!isFull) {
+    c.save();
+    const { x, y, w, h } = scanWin;
+
+    const sweepY = y + ((now * 0.09) % h);
+    const sweepGrad = c.createLinearGradient(x, sweepY - 14, x, sweepY + 14);
+    sweepGrad.addColorStop(0, 'rgba(168, 85, 247, 0)');
+    sweepGrad.addColorStop(0.5, 'rgba(233, 213, 255, 0.24)');
+    sweepGrad.addColorStop(1, 'rgba(168, 85, 247, 0)');
+    c.fillStyle = sweepGrad;
+    c.fillRect(x, sweepY - 14, w, 28);
+
+    c.shadowColor = '#a855f7';
+    c.shadowBlur = 18;
+    c.strokeStyle = 'rgba(216, 180, 254, 0.85)';
+    c.lineWidth = 1.6;
+    c.strokeRect(x, y, w, h);
+
+    const hl = Math.min(22, w * 0.25, h * 0.25);
+    c.strokeStyle = '#ffffff';
+    c.lineWidth = 3;
+    c.beginPath();
+    c.moveTo(x, y + hl); c.lineTo(x, y); c.lineTo(x + hl, y);
+    c.moveTo(x + w - hl, y); c.lineTo(x + w, y); c.lineTo(x + w, y + hl);
+    c.moveTo(x, y + h - hl); c.lineTo(x, y + h); c.lineTo(x + hl, y + h);
+    c.moveTo(x + w - hl, y + h); c.lineTo(x + w, y + h); c.lineTo(x + w, y + h - hl);
+    c.stroke();
+
+    c.shadowBlur = 0;
+    c.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+    c.fillStyle = 'rgba(12, 8, 28, 0.88)';
+    c.fillRect(x + 8, y - 19, 102, 16);
+    c.fillStyle = '#f5f3ff';
+    c.fillText(`SCAN ${Math.round(w)}×${Math.round(h)}`, x + 13, y - 7);
+    c.restore();
+  }
+}
+
+let prevFrameTime = performance.now();
+
+function renderLoop(now) {
+  rafId = requestAnimationFrame(renderLoop);
+
+  const dt = Math.min(0.05, (now - prevFrameTime) / 1000);
+  prevFrameTime = now;
+
+  fpsFrames++;
+  if (now - fpsLastTime >= 450) {
+    fpsEl.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsLastTime))} FPS`;
+    fpsFrames = 0;
+    fpsLastTime = now;
+  }
+
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#030308';
+  ctx.fillRect(0, 0, cw, ch);
+
+  fxCtx.save();
+  fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  fxCtx.clearRect(0, 0, cw, ch);
+
+  let facePts = null;
+  let handSets = [null, null];
+
+  if (simMode) {
+    const sim = generateSimFrame(now * 0.001);
+    facePts = sim.face;
+    handSets = sim.hands;
+    faceVisible = true;
+    handVisible = [true, false];
+    smoothAngles.yaw = lerp(smoothAngles.yaw, sim.angles.yaw, LERP_ALPHA);
+    smoothAngles.pitch = lerp(smoothAngles.pitch, sim.angles.pitch, LERP_ALPHA);
+    smoothAngles.roll = lerp(smoothAngles.roll, sim.angles.roll, LERP_ALPHA);
+
+    const bgGrad = ctx.createRadialGradient(cw * 0.45, ch * 0.46, 30, cw * 0.48, ch * 0.5, Math.max(cw, ch) * 0.65);
+    bgGrad.addColorStop(0, '#180d33');
+    bgGrad.addColorStop(0.55, '#080614');
+    bgGrad.addColorStop(1, '#020206');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, cw, ch);
+  } else if (cameraRunning && video.readyState >= 2 && video.videoWidth) {
+    const vt = getVideoTransform(video.videoWidth, video.videoHeight, cw, ch);
+
+    if (video.currentTime !== lastVideoTime) {
+      lastVideoTime = video.currentTime;
+      const ts = now <= lastDetectTs ? lastDetectTs + 0.1 : now;
+      lastDetectTs = ts;
+
+      try {
+        if (faceLandmarker) {
+          const fRes = faceLandmarker.detectForVideo(video, ts);
+          if (fRes.faceLandmarks && fRes.faceLandmarks.length > 0) {
+            faceVisible = true;
+            smoothFace = smoothLandmarkArray(smoothFace, fRes.faceLandmarks[0], LERP_ALPHA);
+            if (fRes.facialTransformationMatrixes && fRes.facialTransformationMatrixes.length > 0) {
+              const ang = extractEulerDegrees(fRes.facialTransformationMatrixes[0].data);
+              smoothAngles.yaw = lerp(smoothAngles.yaw, ang.yaw, LERP_ALPHA);
+              smoothAngles.pitch = lerp(smoothAngles.pitch, ang.pitch, LERP_ALPHA);
+              smoothAngles.roll = lerp(smoothAngles.roll, ang.roll, LERP_ALPHA);
+            }
+          } else {
+            faceVisible = false;
+          }
+        }
+
+        if (handLandmarker) {
+          const hRes = handLandmarker.detectForVideo(video, ts);
+          const rawHands = hRes.landmarks || [];
+          if (rawHands.length === 0) {
+            handVisible[0] = false; handVisible[1] = false;
+          } else if (rawHands.length === 1) {
+            let slot = 0;
+            if (smoothHands[0] && smoothHands[1]) {
+              slot = dist2D(rawHands[0][0], smoothHands[1][0]) < dist2D(rawHands[0][0], smoothHands[0][0]) ? 1 : 0;
+            }
+            handVisible[slot] = true;
+            handVisible[1 - slot] = false;
+            smoothHands[slot] = smoothLandmarkArray(smoothHands[slot], rawHands[0], LERP_ALPHA);
+          } else {
+            let hA = rawHands[0], hB = rawHands[1];
+            if (smoothHands[0] && smoothHands[1]) {
+              const keep = dist2D(hA[0], smoothHands[0][0]) + dist2D(hB[0], smoothHands[1][0]);
+              const swap = dist2D(hB[0], smoothHands[0][0]) + dist2D(hA[0], smoothHands[1][0]);
+              if (swap < keep) [hA, hB] = [hB, hA];
+            }
+            handVisible[0] = true; handVisible[1] = true;
+            smoothHands[0] = smoothLandmarkArray(smoothHands[0], hA, LERP_ALPHA);
+            smoothHands[1] = smoothLandmarkArray(smoothHands[1], hB, LERP_ALPHA);
+          }
+        }
+      } catch {
+        // Skip transient frame errors
+      }
+    }
+
+    ctx.save();
+    ctx.filter = 'grayscale(94%) brightness(32%) contrast(120%)';
+    ctx.translate(vt.offsetX + vt.drawW, vt.offsetY);
+    ctx.scale(-1, 1);
+    ctx.drawImage(video, 0, 0, vt.drawW, vt.drawH);
+    ctx.restore();
+
+    ctx.fillStyle = 'rgba(4, 5, 14, 0.44)';
+    ctx.fillRect(0, 0, cw, ch);
+
+    facePts = faceVisible && smoothFace ? smoothFace.map(p => lmToScreen(p, vt)) : null;
+    handSets = [
+      handVisible[0] && smoothHands[0] ? smoothHands[0].map(p => lmToScreen(p, vt)) : null,
+      handVisible[1] && smoothHands[1] ? smoothHands[1].map(p => lmToScreen(p, vt)) : null
+    ];
+  } else {
+    ctx.restore();
+    fxCtx.restore();
+    return;
+  }
+
+  const anyDetected = faceVisible || handVisible[0] || handVisible[1];
+  if (anyDetected) {
+    statusChip.textContent = simMode
+      ? 'INTERACTIVE DEMO'
+      : faceVisible && (handVisible[0] || handVisible[1])
+        ? 'LOCKED • FULL'
+        : faceVisible ? 'LOCKED • CRANIAL' : 'LOCKED • HAND';
+    statusChip.classList.remove('searching');
+  } else {
+    statusChip.textContent = 'Searching...';
+    statusChip.classList.add('searching');
+  }
+
+  yawEl.textContent = fmtAngle(smoothAngles.yaw);
+  pitchEl.textContent = fmtAngle(smoothAngles.pitch);
+  rollEl.textContent = fmtAngle(smoothAngles.roll);
+
+  updateAndDrawScanWindowBorder(ctx, handSets, now);
+  activeLabels = [];
+  allAnchors = [];
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(scanWin.x, scanWin.y, scanWin.w, scanWin.h);
+  ctx.clip();
+
+  ctx.fillStyle = 'rgba(46, 16, 101, 0.22)';
+  ctx.fillRect(scanWin.x, scanWin.y, scanWin.w, scanWin.h);
+
+  let skullAnchors = null;
+  if (facePts) {
+    skullAnchors = drawAnatomicalSkull(ctx, facePts);
+    allAnchors.push(
+      { id: 'frontal', ...skullAnchors.frontal },
+      { id: 'parietal', ...skullAnchors.parietal },
+      { id: 'temporal', ...skullAnchors.temporal },
+      { id: 'zygomatic', ...skullAnchors.zygomatic },
+      { id: 'nasal', ...skullAnchors.nasal },
+      { id: 'maxilla', ...skullAnchors.maxilla },
+      { id: 'mandible', ...skullAnchors.mandible }
+    );
+  }
+
+  const handInfos = [null, null];
+  for (let i = 0; i < 2; i++) {
+    if (handSets[i]) handInfos[i] = drawHandSkeleton(ctx, handSets[i]);
+  }
+
+  let closestHandInfo = null;
+  if (handInfos[0] && handInfos[1]) {
+    closestHandInfo = handInfos[0].scale >= handInfos[1].scale ? handInfos[0] : handInfos[1];
+  } else {
+    closestHandInfo = handInfos[0] || handInfos[1];
+  }
+
+  if (closestHandInfo) {
+    allAnchors.push(
+      { id: 'distal_phalanx', ...closestHandInfo.distal_phalanx },
+      { id: 'middle_phalanx', ...closestHandInfo.middle_phalanx },
+      { id: 'proximal_phalanx', ...closestHandInfo.proximal_phalanx },
+      { id: 'metacarpal', ...closestHandInfo.metacarpal },
+      { id: 'carpals', ...closestHandInfo.carpals }
+    );
+  }
+
+  if (skullAnchors) {
+    const skullLabels = layoutAndDrawLabels(ctx, [
+      { id: 'parietal', text: 'Parietal bone', ax: skullAnchors.parietal.x, ay: skullAnchors.parietal.y, side: 'left' },
+      { id: 'maxilla', text: 'Maxilla', ax: skullAnchors.maxilla.x, ay: skullAnchors.maxilla.y, side: 'left' },
+      { id: 'mandible', text: 'Mandible', ax: skullAnchors.mandible.x, ay: skullAnchors.mandible.y, side: 'left' },
+      { id: 'temporal', text: 'Temporal bone', ax: skullAnchors.temporal.x, ay: skullAnchors.temporal.y, side: 'right' },
+      { id: 'zygomatic', text: 'Zygomatic bone', ax: skullAnchors.zygomatic.x, ay: skullAnchors.zygomatic.y, side: 'right' }
+    ], skullAnchors.center.x, skullAnchors.scale);
+    activeLabels.push(...skullLabels);
+  }
+
+  if (closestHandInfo) {
+    const panelOpen = bonePanel.classList.contains('visible') && cw > 820;
+    const nearPanel = panelOpen && closestHandInfo.center.x > cw - 510;
+    const preferRight = !nearPanel && (!skullAnchors || closestHandInfo.center.x >= skullAnchors.center.x);
+    const handSide = preferRight ? 'right' : 'left';
+    const handLabels = layoutAndDrawLabels(ctx, [
+      { id: 'distal_phalanx', text: 'Distal phalanx', ax: closestHandInfo.distal_phalanx.x, ay: closestHandInfo.distal_phalanx.y, side: handSide },
+      { id: 'middle_phalanx', text: 'Middle phalanx', ax: closestHandInfo.middle_phalanx.x, ay: closestHandInfo.middle_phalanx.y, side: handSide },
+      { id: 'proximal_phalanx', text: 'Proximal phalanx', ax: closestHandInfo.proximal_phalanx.x, ay: closestHandInfo.proximal_phalanx.y, side: handSide },
+      { id: 'metacarpal', text: 'Metacarpal', ax: closestHandInfo.metacarpal.x, ay: closestHandInfo.metacarpal.y, side: handSide },
+      { id: 'carpals', text: 'Carpals', ax: closestHandInfo.carpals.x, ay: closestHandInfo.carpals.y, side: handSide }
+    ], closestHandInfo.center.x, closestHandInfo.scale);
+    activeLabels.push(...handLabels);
+  }
+
+  ctx.restore();
+  updateAndDrawScanWindowBorder(ctx, handSets, now);
+
+  if (!simMode) processPinchGestures(handSets, now);
+
+  if (pinchState.holding && pinchState.progress > 0) {
+    fxCtx.save();
+    fxCtx.beginPath();
+    fxCtx.arc(pinchState.x, pinchState.y, 22, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pinchState.progress);
+    fxCtx.strokeStyle = '#ffffff';
+    fxCtx.shadowColor = '#a855f7';
+    fxCtx.shadowBlur = 16;
+    fxCtx.lineWidth = 3.2;
+    fxCtx.stroke();
+
+    fxCtx.beginPath();
+    fxCtx.arc(pinchState.x, pinchState.y, 14, 0, Math.PI * 2);
+    fxCtx.fillStyle = 'rgba(168, 85, 247, 0.36)';
+    fxCtx.fill();
+    fxCtx.restore();
+  }
+
+  if (pulledBone.phase !== 'idle' && pulledBone.id) {
+    if (!pulledBone.dragging) pulledBone.rotTime += dt * 1.35;
+    const deg = (((Math.round((pulledBone.rotTime * 180) / Math.PI)) % 360) + 360) % 360;
+    stageRotEl.textContent = `ROT ${deg}°`;
+
+    const target = getPanelStageCenter();
+    const liveAnchor = allAnchors.find(a => a.id === pulledBone.id);
+    if (liveAnchor) {
+      pulledBone.startX = liveAnchor.x;
+      pulledBone.startY = liveAnchor.y;
+    }
+
+    let bx = target.x, by = target.y, bScale = 1.05;
+    if (pulledBone.phase === 'flying_out') {
+      pulledBone.progress += dt * 2.4;
+      if (pulledBone.progress >= 1) { pulledBone.progress = 1; pulledBone.phase = 'docked'; }
+      const e = easeOutCubic(pulledBone.progress);
+      bx = lerp(pulledBone.startX, target.x, e);
+      by = lerp(pulledBone.startY, target.y, e) - Math.sin(e * Math.PI) * 34;
+      bScale = lerp(0.35, 1.05, e);
+    } else if (pulledBone.phase === 'flying_in') {
+      pulledBone.progress += dt * 2.8;
+      if (pulledBone.progress >= 1) {
+        pulledBone.phase = 'idle'; pulledBone.id = null;
+      } else {
+        const e = easeInOutCubic(pulledBone.progress);
+        bx = lerp(target.x, pulledBone.startX, e);
+        by = lerp(target.y, pulledBone.startY, e) - Math.sin(e * Math.PI) * 28;
+        bScale = lerp(1.05, 0.25, e);
+      }
+    }
+
+    if (pulledBone.id) {
+      drawStylizedBone(fxCtx, pulledBone.id, bx, by, bScale, pulledBone.rotTime);
+    }
+  }
+
+  ctx.restore();
+  fxCtx.restore();
+}
+
+function enableSimMode() {
+  simMode = true;
+  liveLabel.textContent = 'DEMO';
+  modeToggleBtn.textContent = 'CAM';
+  modeToggleBtn.classList.add('active');
+  overlay.classList.add('hidden');
+}
+
+async function createLandmarkersWithFallback(vision) {
+  const faceModelUrl = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+  const handModelUrl = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+
+  const makeFace = async (delegate) => FaceLandmarker.createFromOptions(vision, {
+    baseOptions: { modelAssetPath: faceModelUrl, delegate },
+    runningMode: 'VIDEO',
+    numFaces: 1,
+    outputFacialTransformationMatrixes: true,
+    outputFaceBlendshapes: false
+  });
+  const makeHand = async (delegate) => HandLandmarker.createFromOptions(vision, {
+    baseOptions: { modelAssetPath: handModelUrl, delegate },
+    runningMode: 'VIDEO',
+    numHands: 2
+  });
+
+  try {
+    progressFill.style.width = '54%';
+    const [fl, hl] = await Promise.all([makeFace('GPU'), makeHand('GPU')]);
+    return { fl, hl };
+  } catch {
+    progressFill.style.width = '72%';
+    const [fl, hl] = await Promise.all([makeFace('CPU'), makeHand('CPU')]);
+    return { fl, hl };
+  }
+}
+
+async function startCamera() {
+  simMode = false;
+  liveLabel.textContent = 'LIVE';
+  modeToggleBtn.textContent = 'DEMO';
+  modeToggleBtn.classList.remove('active');
+
+  startBtn.style.display = 'none';
+  simFallbackBtn.style.display = 'none';
+  overlaySpinner.style.display = 'block';
+  overlay.classList.remove('hidden');
+  overlayTitle.textContent = 'ACTIVATING CAMERA';
+  overlayMsg.textContent = 'Requesting front webcam access for real-time X-ray scanning...';
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    overlaySpinner.style.display = 'none';
+    progressTrack.style.display = 'none';
+    overlayTitle.textContent = 'CAMERA UNAVAILABLE';
+    overlayMsg.textContent = 'Webcam access requires HTTPS or a standalone browser tab. Launch Interactive Demo to test right now.';
+    simFallbackBtn.style.display = 'inline-block';
+    return;
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    });
+    video.srcObject = stream;
+
+    try {
+      await video.play();
+    } catch {
+      overlaySpinner.style.display = 'none';
+      progressTrack.style.display = 'none';
+      overlayTitle.textContent = 'READY TO SCAN';
+      overlayMsg.textContent = 'Click Start Camera to activate your front webcam.';
+      startBtn.style.display = 'inline-block';
+      simFallbackBtn.style.display = 'inline-block';
+      startBtn.onclick = async () => {
+        await video.play();
+        cameraRunning = true;
+        overlay.classList.add('hidden');
+      };
+      return;
+    }
+
+    cameraRunning = true;
+    progressFill.style.width = '100%';
+    overlay.classList.add('hidden');
+  } catch (err) {
+    overlaySpinner.style.display = 'none';
+    progressTrack.style.display = 'none';
+    overlayTitle.textContent = 'CAMERA ACCESS REQUIRED';
+    overlayMsg.textContent = err && err.name === 'NotAllowedError'
+      ? 'Camera permission was denied. Allow webcam access and click Start Camera, or explore in Interactive Demo.'
+      : 'Could not start the front webcam automatically. Click Start Camera to retry, or use Interactive Demo.';
+    startBtn.style.display = 'inline-block';
+    simFallbackBtn.style.display = 'inline-block';
+    startBtn.onclick = () => startCamera();
+  }
+}
+
+simFallbackBtn.addEventListener('click', () => enableSimMode());
+modeToggleBtn.addEventListener('click', () => {
+  if (simMode) startCamera();
+  else enableSimMode();
+});
+
+async function init() {
+  if (rafId) cancelAnimationFrame(rafId);
+  rafId = requestAnimationFrame(renderLoop);
+
+  if (location.hash === '#demo') {
+    enableSimMode();
+    return;
+  }
+
+  try {
+    progressFill.style.width = '18%';
+    await loadVisionBundle();
+    progressFill.style.width = '34%';
+    const vision = await FilesetResolver.forVisionTasks(
+      'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'
+    );
+    const { fl, hl } = await createLandmarkersWithFallback(vision);
+    faceLandmarker = fl;
+    handLandmarker = hl;
+    progressFill.style.width = '86%';
+    await startCamera();
+  } catch {
+    overlaySpinner.style.display = 'none';
+    progressTrack.style.display = 'none';
+    overlayTitle.textContent = 'VISION MODEL OFFLINE';
+    overlayMsg.textContent = 'Could not load MediaPipe models from CDN. Retry with internet access or launch Interactive Demo.';
+    startBtn.textContent = 'Retry';
+    startBtn.style.display = 'inline-block';
+    simFallbackBtn.style.display = 'inline-block';
+    startBtn.onclick = () => location.reload();
+  }
+}
+
+init();
+</script>
+</body>
+</html>
